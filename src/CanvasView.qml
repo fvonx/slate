@@ -1400,7 +1400,12 @@ Item {
 
                 DelegateChoice {
                     roleValue: "connector"
-                    Stroke { zoom: view.zoom; connector: true }
+                    Stroke {
+                        required property var bendPoints
+                        zoom: view.zoom
+                        connector: true
+                        bends: bendPoints
+                    }
                 }
             }
         }
@@ -1748,22 +1753,77 @@ Item {
         required property string arrowStyle
         property real zoom: 1
         property bool connector: false
+        // The corners of a connection that bends, ends included, in canvas
+        // coordinates; empty for one that runs straight.
+        property var bends: []
+        readonly property bool bent: bends.length > 2
+        // A bent connection is drawn as it runs, from where it starts.
+        readonly property var course: bent ? bends.map(p => Qt.point(p.x - x1, p.y - y1)) : []
+        function pieceLength(a, b) { return Math.hypot(b.x - a.x, b.y - a.y) }
+        readonly property real firstPiece: bent ? pieceLength(course[0], course[1]) : length
+        readonly property real lastPiece: bent ? pieceLength(course[course.length - 2], course[course.length - 1]) : length
         // A connection points at the shape it was drawn to, at the one it
         // was drawn from, or at neither. The line stops inside an arrow's
         // head, so the tip stays sharp.
-        readonly property bool headAtEnd: connector && arrowStyle === "" && length > 14
-        readonly property bool headAtStart: connector && arrowStyle === "start" && length > 14
+        readonly property bool headAtEnd: connector && arrowStyle === "" && lastPiece > 14
+        readonly property bool headAtStart: connector && arrowStyle === "start" && firstPiece > 14
         readonly property real from: connector && arrowStyle === "start" ? Math.min(6, length) : 0
         readonly property real to: Math.max(from, length - (connector && arrowStyle === "" ? 6 : 0))
         readonly property real length: Math.hypot(x2 - x1, y2 - y1)
         readonly property color ink: fill ? theme.colors[fill] : theme.foreground
+        // Where each head is and which way it points, in the stroke's own
+        // coordinates: a straight stroke is turned to run along x.
+        function angleOf(a, b) { return Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI }
+        readonly property point endTip: bent ? course[course.length - 1] : Qt.point(length, 0)
+        readonly property real endAngle: bent ? angleOf(course[course.length - 2], course[course.length - 1]) : 0
+        readonly property point startTip: bent ? course[0] : Qt.point(0, 0)
+        readonly property real startAngle: bent ? angleOf(course[0], course[1]) : 0
+        // The bent line, pulled back inside a head at either end.
+        function pulledBack(points) {
+            const out = points.slice()
+            const pull = (at, toward) => {
+                const d = pieceLength(out[at], out[toward])
+                const k = d > 0 ? Math.min(6, d) / d : 0
+                out[at] = Qt.point(out[at].x + (out[toward].x - out[at].x) * k,
+                                   out[at].y + (out[toward].y - out[at].y) * k)
+            }
+            if (connector && arrowStyle === "" && out.length > 1)
+                pull(out.length - 1, out.length - 2)
+            if (connector && arrowStyle === "start" && out.length > 1)
+                pull(0, 1)
+            return out
+        }
         x: x1
         y: y1
-        rotation: Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI
+        rotation: bent ? 0 : Math.atan2(y2 - y1, x2 - x1) * 180 / Math.PI
         transformOrigin: Item.TopLeft
 
+        // A bent connection: its highlight when selected, and its line.
+        Shape {
+            visible: stroke.bent
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: stroke.selected ? Qt.alpha(theme.accent, 0.45) : "transparent"
+                strokeWidth: 2 + 8 / stroke.zoom
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                joinStyle: ShapePath.RoundJoin
+                PathPolyline { path: stroke.course }
+            }
+            ShapePath {
+                strokeColor: stroke.ink
+                strokeWidth: 2
+                fillColor: "transparent"
+                strokeStyle: stroke.strokeStyle ? ShapePath.DashLine : ShapePath.SolidLine
+                dashPattern: view.dashesOf(stroke.strokeStyle)
+                capStyle: stroke.strokeStyle === "dashed" ? ShapePath.FlatCap : ShapePath.RoundCap
+                joinStyle: ShapePath.MiterJoin
+                PathPolyline { path: stroke.pulledBack(stroke.course) }
+            }
+        }
+
         Rectangle {
-            visible: stroke.selected
+            visible: stroke.selected && !stroke.bent
             x: -3 / stroke.zoom
             width: stroke.length + 6 / stroke.zoom
             height: 2 + 8 / stroke.zoom
@@ -1772,7 +1832,7 @@ Item {
             color: Qt.alpha(theme.accent, 0.45)
         }
         Rectangle {
-            visible: stroke.strokeStyle === ""
+            visible: stroke.strokeStyle === "" && !stroke.bent
             x: stroke.from
             width: stroke.to - stroke.from
             height: 2
@@ -1782,7 +1842,7 @@ Item {
             antialiasing: true
         }
         Shape {
-            visible: stroke.strokeStyle !== ""
+            visible: stroke.strokeStyle !== "" && !stroke.bent
             preferredRendererType: Shape.CurveRenderer
             ShapePath {
                 strokeColor: stroke.ink
@@ -1798,7 +1858,10 @@ Item {
         }
         Shape {
             visible: stroke.headAtEnd
-            x: stroke.length
+            x: stroke.endTip.x
+            y: stroke.endTip.y
+            rotation: stroke.endAngle
+            transformOrigin: Item.TopLeft
             preferredRendererType: Shape.CurveRenderer
             ShapePath {
                 strokeColor: "transparent"
@@ -1812,6 +1875,10 @@ Item {
         }
         Shape {
             visible: stroke.headAtStart
+            x: stroke.startTip.x
+            y: stroke.startTip.y
+            rotation: stroke.startAngle
+            transformOrigin: Item.TopLeft
             preferredRendererType: Shape.CurveRenderer
             ShapePath {
                 strokeColor: "transparent"

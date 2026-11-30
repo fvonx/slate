@@ -1059,6 +1059,95 @@ private slots:
         QVERIFY(again.find(1)->group > 9);
     }
 
+    void connectionsRunStraightOrBend() {
+        Board board;
+        QSignalSpy shown(&board, &Board::shownRouteChanged);
+        const int a = board.add("rect", 0, 0, 100, 100);
+        const int b = board.add("rect", 300, 200, 100, 100);
+        const int c = board.add("rect", 20, 500, 100, 60);
+        const int ab = board.link(a, b);
+        // Straight unless told otherwise, from one outline to the other.
+        QCOMPARE(board.find(ab)->route, QString());
+        QCOMPARE(board.course(*board.find(ab)).size(), 2);
+        QCOMPARE(board.shownRoute(), QString());
+        const int row = board.items().indexOf(*board.find(ab));
+        QVERIFY(board.data(board.index(row), Board::BendsRole).toList().isEmpty());
+
+        // Bent, it leaves the side of the first shape facing the second,
+        // level, turns halfway across, and enters the second level too.
+        board.selectOnly(ab);
+        board.setSelectionRoute("elbow");
+        QCOMPARE(board.find(ab)->route, QString("elbow"));
+        QCOMPARE(board.shownRoute(), QString("elbow"));
+        QVERIFY(shown.count() > 0);
+        QVector<QPointF> course = board.course(*board.find(ab));
+        QCOMPARE(course.size(), 4);
+        QVERIFY(std::abs(course[0].x() - 100) < 6 && std::abs(course[0].y() - 50) < 0.01);
+        QVERIFY(std::abs(course[3].x() - 300) < 6 && std::abs(course[3].y() - 250) < 0.01);
+        QCOMPARE(course[1].y(), course[0].y());
+        QCOMPARE(course[1].x(), course[2].x());
+        QCOMPARE(course[2].y(), course[3].y());
+        QVERIFY(std::abs(course[1].x() - 200) < 0.01);
+        QCOMPARE(board.data(board.index(row), Board::BendsRole).toList().size(), 4);
+        // Its ends are where its course starts and stops, and it is hit
+        // along its pieces, not on the straight way across.
+        QCOMPARE(board.line(*board.find(ab)).p1(), course[0]);
+        QCOMPARE(board.line(*board.find(ab)).p2(), course[3]);
+        QCOMPARE(board.itemAt(200, 150, 0), ab);
+        QCOMPARE(board.itemAt(150, 50, 0), ab);
+        QCOMPARE(board.itemAt(250, 250, 0), ab);
+        QCOMPARE(board.itemAt(150, 100, 0), 0);
+        QCOMPARE(board.boundsOf(ab).top(), 50.0);
+
+        // Shapes further apart one above the other are joined upright.
+        board.clearSelection();
+        const int ac = board.link(a, c);
+        QCOMPARE(board.find(ac)->route, QString("elbow"));
+        course = board.course(*board.find(ac));
+        QCOMPARE(course.size(), 4);
+        QCOMPARE(course[1].x(), course[0].x());
+        QCOMPARE(course[1].y(), course[2].y());
+        QVERIFY(std::abs(course[0].y() - 100) < 6 && std::abs(course[3].y() - 500) < 6);
+        // Lined up, there is nothing to turn for.
+        board.setGeometry(c, 0, 500, 100, 60);
+        QCOMPARE(board.course(*board.find(ac)).size(), 2);
+        // A shape that moves takes its bends with it.
+        QSignalSpy moved(&board, &QAbstractItemModel::dataChanged);
+        board.setGeometry(c, 300, 500, 100, 60);
+        bool told = false;
+        for (const auto &signal : moved)
+            told = told || (signal.at(0).value<QModelIndex>().row() == board.items().indexOf(*board.find(ac))
+                            && signal.at(2).value<QList<int>>().contains(Board::BendsRole));
+        QVERIFY(told);
+        QCOMPARE(board.course(*board.find(ac)).size(), 4);
+
+        // The menu says when the selection is of both kinds; it is saved
+        // as it is, and anything unknown runs straight. Undo takes it back.
+        board.selectOnly(ab);
+        board.setSelectionRoute("");
+        board.toggle(ac);
+        QCOMPARE(board.shownRoute(), QString("mixed"));
+        Board again;
+        again.load(board.toJson());
+        QCOMPARE(again.find(ab)->route, QString());
+        QCOMPARE(again.find(ac)->route, QString("elbow"));
+        QJsonObject saved = board.toJson();
+        QJsonArray items = saved.value("items").toArray();
+        for (int i = 0; i < items.size(); ++i) {
+            QJsonObject item = items[i].toObject();
+            if (item.value("id").toInt() == ab)
+                QVERIFY(!item.contains("route"));
+            if (item.value("id").toInt() == ac)
+                item["route"] = "wiggly";
+            items[i] = item;
+        }
+        saved["items"] = items;
+        again.load(saved);
+        QCOMPARE(again.find(ac)->route, QString());
+        board.undo();
+        QCOMPARE(board.find(ab)->route, QString("elbow"));
+    }
+
     void connectionsPointEitherWayOrNeither() {
         Board board;
         QSignalSpy shown(&board, &Board::shownArrowChanged);
@@ -2380,10 +2469,27 @@ private slots:
         QCOMPARE(board->find(wire)->arrow, QString("none"));
         QTest::keyClick(window, Qt::Key_A);
         QCOMPARE(board->find(wire)->arrow, QString());
+        // Below a line, the menu has how the connection runs; E switches.
+        QTest::mouseClick(window, Qt::LeftButton, {}, connectButton->mapToScene({21, 21}).toPoint());
+        QTRY_VERIFY(connectMenu->property("opened").toBool());
+        auto *straightRow = visualChild(connectContent, "route-straight");
+        auto *elbowRow = visualChild(connectContent, "route-elbow");
+        QVERIFY(straightRow && elbowRow);
+        QVERIFY(straightRow->property("current").toBool());
+        QVERIFY(straightRow->mapToScene({0, 0}).y() > visualChild(connectContent, "connect-none")->mapToScene({0, 0}).y());
+        QTest::mouseClick(window, Qt::LeftButton, {}, elbowRow->mapToScene({20, 16}).toPoint());
+        QTRY_VERIFY(!connectMenu->property("visible").toBool());
+        QCOMPARE(board->find(wire)->route, QString("elbow"));
+        QCOMPARE(view->property("tool").toString(), QString("select"));
+        QTest::keyClick(window, Qt::Key_E);
+        QCOMPARE(board->find(wire)->route, QString());
+        QTest::keyClick(window, Qt::Key_E);
+        QCOMPARE(board->find(wire)->route, QString("elbow"));
         board->selectOnly(endA);
         board->toggle(endB);
         board->removeSelection();
         QCOMPARE(board->shownArrow(), QString());
+        board->setSelectionRoute("");
         board->selectOnly(postit);
 
         // Alt and an arrow lines the selection up on that side.

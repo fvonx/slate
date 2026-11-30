@@ -10,6 +10,7 @@
 #include <QSaveFile>
 #include <QSvgGenerator>
 #include <QSvgRenderer>
+#include <algorithm>
 #include <cmath>
 
 #include "board.h"
@@ -52,20 +53,29 @@ QPen outlinePen(const QColor &ink, double width, const QString &stroke) {
     return pen;
 }
 
-void paintStroke(QPainter &painter, const QLineF &line, const QColor &ink, bool arrow, const QString &stroke = {}) {
-    const double length = line.length();
+// A line through `points`, with an arrow's head at the last of them when
+// asked for, pointing the way the last piece runs.
+void paintStroke(QPainter &painter, QPolygonF points, const QColor &ink, bool arrow, const QString &stroke = {}) {
+    if (points.size() < 2)
+        return;
+    const QPointF tip = points.last();
+    const QLineF last(points[points.size() - 2], tip);
+    const double length = last.length();
     if (length <= 0)
         return;
-    const QPointF along = (line.p2() - line.p1()) / length;
+    const QPointF along = (last.p2() - last.p1()) / length;
     painter.setPen(outlinePen(ink, 2, stroke));
+    painter.setBrush(Qt::NoBrush);
     // An arrow's line stops inside its head, so the tip stays sharp.
-    painter.drawLine(line.p1(), arrow ? line.p2() - along * 6 : line.p2());
+    if (arrow)
+        points.last() = tip - along * std::min(6.0, length);
+    painter.drawPolyline(points);
     if (!arrow || length <= 14)
         return;
-    const QPointF across(-along.y(), along.x()), back = line.p2() - along * 13;
+    const QPointF across(-along.y(), along.x()), back = tip - along * 13;
     painter.setPen(Qt::NoPen);
     painter.setBrush(ink);
-    painter.drawPolygon(QPolygonF{line.p2(), back + across * 6, back - across * 6});
+    painter.drawPolygon(QPolygonF{tip, back + across * 6, back - across * 6});
 }
 
 void paintLabel(QPainter &painter, const BoardItem &item, const QColor &color) {
@@ -211,16 +221,16 @@ void paintBoard(QPainter &painter, const Board &board, const BoardLook &look) {
     for (const BoardItem &item : board.items())
         if (item.isConnector()) {
             // An arrow at the start is the same line drawn the other way.
-            const QLineF line = board.line(item);
-            const bool back = item.arrow == QLatin1String("start");
-            paintStroke(painter, back ? QLineF(line.p2(), line.p1()) : line, look.foreground,
-                        item.arrow != QLatin1String("none"), item.stroke);
+            QPolygonF points(board.course(item));
+            if (item.arrow == QLatin1String("start"))
+                std::reverse(points.begin(), points.end());
+            paintStroke(painter, points, look.foreground, item.arrow != QLatin1String("none"), item.stroke);
         }
     for (const BoardItem &item : board.items()) {
         if (item.isConnector() || item.isFrame())
             continue;
         if (item.isLine())
-            paintStroke(painter, board.line(item),
+            paintStroke(painter, QPolygonF{board.line(item).p1(), board.line(item).p2()},
                         item.color.isEmpty() ? look.foreground : look.colors.value(item.color, look.foreground),
                         false, item.stroke);
         else

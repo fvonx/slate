@@ -80,6 +80,12 @@ ApplicationWindow {
         { arrow: "none", label: qsTr("No arrow"),
           icon: "M3 10 H17" }
     ]
+    // How a connection runs. E switches between the two.
+    readonly property var routes: [
+        { route: "", label: qsTr("Straight"), icon: "M3 16 L17 4" },
+        { route: "elbow", label: qsTr("Elbow"), icon: "M3 15 H10 V5 H17" }
+    ]
+    function nextRoute() { board.setSelectionRoute(board.shownRoute === "elbow" ? "" : "elbow") }
     readonly property var shownConnection: connections.find(c => c.arrow === board.shownArrow) || connections[0]
     function nextArrow() {
         const at = connections.findIndex(c => c.arrow === board.shownArrow)
@@ -209,6 +215,7 @@ ApplicationWindow {
     Shortcut { sequence: "C"; enabled: win.keys; onActivated: view.tool = "connect" }
     Shortcut { sequence: "S"; enabled: win.keys; onActivated: win.nextStroke() }
     Shortcut { sequence: "A"; enabled: win.keys; onActivated: win.nextArrow() }
+    Shortcut { sequence: "E"; enabled: win.keys; onActivated: win.nextRoute() }
     Shortcut {
         sequence: "Escape"
         enabled: win.keys && !colorMenu.visible && !strokeMenu.visible && !connectMenu.visible && !arrangeMenu.visible && !shapeMenu.visible && !boardMenu.visible && !iconMenu.visible
@@ -620,6 +627,66 @@ ApplicationWindow {
                                     onTapped: {
                                         const restyles = board.connectorSelected
                                         board.setSelectionArrow(connectRow.modelData.arrow)
+                                        if (!restyles)
+                                            view.tool = "connect"
+                                        connectMenu.close()
+                                    }
+                                }
+                            }
+                        }
+
+                        // How it runs is a choice of its own, below a line.
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 1
+                            Layout.topMargin: 4
+                            Layout.bottomMargin: 4
+                            color: theme.colors.selection
+                        }
+
+                        Repeater {
+                            model: win.routes
+                            delegate: Rectangle {
+                                id: routeRow
+                                required property var modelData
+                                readonly property bool current: board.shownRoute === modelData.route
+                                objectName: "route-" + (modelData.route || "straight")
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: routeLine.implicitWidth + 20
+                                Layout.preferredHeight: 32
+                                radius: Math.min(4, theme.radius)
+                                color: current || routeRowHover.hovered ? theme.colors.selection : "transparent"
+
+                                RowLayout {
+                                    id: routeLine
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 10
+                                    anchors.rightMargin: 10
+                                    spacing: 10
+
+                                    Shape {
+                                        Layout.preferredWidth: 20
+                                        Layout.preferredHeight: 20
+                                        preferredRendererType: Shape.CurveRenderer
+                                        ShapePath {
+                                            strokeColor: theme.foreground
+                                            strokeWidth: 1.5
+                                            fillColor: "transparent"
+                                            capStyle: ShapePath.RoundCap
+                                            joinStyle: ShapePath.RoundJoin
+                                            PathSvg { path: routeRow.modelData.icon }
+                                        }
+                                    }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: routeRow.modelData.label
+                                    }
+                                }
+                                HoverHandler { id: routeRowHover }
+                                TapHandler {
+                                    onTapped: {
+                                        const restyles = board.connectorSelected
+                                        board.setSelectionRoute(routeRow.modelData.route)
                                         if (!restyles)
                                             view.tool = "connect"
                                         connectMenu.close()
@@ -1479,6 +1546,7 @@ ApplicationWindow {
             { keys: "1 – 8", action: qsTr("Color the selection") },
             { keys: "S", action: qsTr("Make the border solid, dashed or dotted") },
             { keys: "A", action: qsTr("Move a connection's arrow to its other end, or take it away") },
+            { keys: "E", action: qsTr("Make connections bend at right angles, or run straight") },
             { keys: "Alt", action: qsTr("Hold and drag a handle to rotate the shape") },
             { keys: "Shift", action: qsTr("Hold while drawing a line to keep it straight") },
             { keys: "Shift", action: qsTr("Hold while resizing to keep the shape's proportions") },

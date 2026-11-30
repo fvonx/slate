@@ -28,6 +28,9 @@ struct BoardItem {
     // Where a connector's arrow is: empty for the end it was drawn to,
     // "start" for the one it was drawn from, "none" for no arrow.
     QString arrow;
+    // How a connector runs: empty for straight across, "elbow" for level
+    // and upright pieces meeting at right angles.
+    QString route;
     int group = 0; // the group it is part of, or 0: grouped things are selected and arranged as one
 
     bool isConnector() const { return kind == QLatin1String("connector"); }
@@ -42,7 +45,7 @@ struct BoardItem {
     }
     bool operator==(const BoardItem &o) const {
         return id == o.id && kind == o.kind && x == o.x && y == o.y && w == o.w && h == o.h && text == o.text
-            && color == o.color && stroke == o.stroke && icon == o.icon && image == o.image && fontSize == o.fontSize && rotation == o.rotation && from == o.from && to == o.to && arrow == o.arrow && group == o.group;
+            && color == o.color && stroke == o.stroke && icon == o.icon && image == o.image && fontSize == o.fontSize && rotation == o.rotation && from == o.from && to == o.to && arrow == o.arrow && route == o.route && group == o.group;
     }
 };
 
@@ -66,6 +69,7 @@ class Board : public QAbstractListModel {
     Q_PROPERTY(QString shownColor READ shownColor NOTIFY shownColorChanged)
     Q_PROPERTY(QString shownStroke READ shownStroke NOTIFY shownStrokeChanged)
     Q_PROPERTY(QString shownArrow READ shownArrow NOTIFY shownArrowChanged)
+    Q_PROPERTY(QString shownRoute READ shownRoute NOTIFY shownRouteChanged)
     Q_PROPERTY(bool connectorSelected READ connectorSelected NOTIFY selectionChanged)
     Q_PROPERTY(int arrangeCount READ arrangeCount NOTIFY groupingChanged)
     Q_PROPERTY(bool canGroup READ canGroup NOTIFY groupingChanged)
@@ -80,7 +84,7 @@ class Board : public QAbstractListModel {
 public:
     enum Role {
         IdRole = Qt::UserRole + 1, KindRole, XRole, YRole, WRole, HRole, LabelRole, FillRole, FontSizeRole,
-        SelectedRole, X1Role, Y1Role, X2Role, Y2Role, RotationRole, IconRole, ImageRole, StrokeRole, ArrowRole
+        SelectedRole, X1Role, Y1Role, X2Role, Y2Role, RotationRole, IconRole, ImageRole, StrokeRole, ArrowRole, RouteRole, BendsRole
     };
 
     explicit Board(QObject *parent = nullptr);
@@ -121,6 +125,8 @@ public:
     // And for where the arrow is: that of the selected connections (empty
     // for the end, "start", "none", or "mixed"), or what the next one takes.
     QString shownArrow() const;
+    // And for how they run: straight (empty), "elbow", or "mixed".
+    QString shownRoute() const;
     // Whether a connection is among what is selected.
     bool connectorSelected() const;
     bool canUndo() const { return !m_undo.isEmpty(); }
@@ -133,6 +139,10 @@ public:
     const QVector<BoardItem> &items() const { return m_items; }
     const BoardItem *find(int id) const;
     QLineF line(const BoardItem &item) const;
+    // The points a connector runs through, from the shape it was drawn
+    // from to the one it was drawn to: its two ends when it is straight,
+    // and the corners between them when it bends.
+    QVector<QPointF> course(const BoardItem &item) const;
     QRectF bounds(const BoardItem &item) const;
 
     // Adding, and everything else that is one step to the user, checkpoints
@@ -178,6 +188,8 @@ public:
     Q_INVOKABLE void setSelectionStroke(const QString &stroke);
     // Where the arrow is on the selected connections, and on the next drawn.
     Q_INVOKABLE void setSelectionArrow(const QString &arrow);
+    // How the selected connections run, and the next drawn.
+    Q_INVOKABLE void setSelectionRoute(const QString &route);
     Q_INVOKABLE void removeSelection();
     Q_INVOKABLE void removeItem(int id);
 
@@ -225,6 +237,7 @@ signals:
     void shownColorChanged();
     void shownStrokeChanged();
     void shownArrowChanged();
+    void shownRouteChanged();
     void undoChanged();
     void groupingChanged();
     // A board was opened: the window takes its saved view.
@@ -268,6 +281,7 @@ private:
     QString m_color;
     QString m_stroke;
     QString m_arrow;
+    QString m_route;
     QVector<Snapshot> m_undo, m_redo;
     bool m_hasView = false;
     double m_viewX = 0, m_viewY = 0, m_viewZoom = 1;

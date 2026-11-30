@@ -36,6 +36,12 @@ const QStringList &strokes() {
     return strokes;
 }
 
+// How a connector can run, besides straight.
+const QStringList &routes() {
+    static const QStringList routes{"elbow"};
+    return routes;
+}
+
 // Where a connector's arrow can be, besides the end it was drawn to.
 const QStringList &arrows() {
     static const QStringList arrows{"start", "none"};
@@ -49,6 +55,8 @@ QJsonObject itemToJson(const BoardItem &item) {
         o["to"] = item.to;
         if (!item.arrow.isEmpty())
             o["arrow"] = item.arrow;
+        if (!item.route.isEmpty())
+            o["route"] = item.route;
     } else {
         o["x"] = item.x;
         o["y"] = item.y;
@@ -121,6 +129,8 @@ BoardItem itemFromJson(const QJsonObject &o) {
     item.to = o.value("to").toInt();
     if (item.isConnector() && arrows().contains(o.value("arrow").toString()))
         item.arrow = o.value("arrow").toString();
+    if (item.isConnector() && routes().contains(o.value("route").toString()))
+        item.route = o.value("route").toString();
     // A connector follows its shapes, so it is in no group of its own.
     if (!item.isConnector())
         item.group = std::max(0, o.value("group").toInt());
@@ -282,10 +292,14 @@ Board::Board(QObject *parent) : QAbstractListModel(parent) {
                              emit shownStrokeChanged();
                          if (roles.isEmpty() || roles.contains(ArrowRole))
                              emit shownArrowChanged();
+                         if (roles.isEmpty() || roles.contains(RouteRole))
+                             emit shownRouteChanged();
                      });
     QObject::connect(this, &Board::selectionChanged, this, &Board::shownStrokeChanged);
     QObject::connect(this, &QAbstractItemModel::modelReset, this, &Board::shownStrokeChanged);
     QObject::connect(this, &Board::selectionChanged, this, &Board::shownArrowChanged);
+    QObject::connect(this, &Board::selectionChanged, this, &Board::shownRouteChanged);
+    QObject::connect(this, &QAbstractItemModel::modelReset, this, &Board::shownRouteChanged);
     QObject::connect(this, &QAbstractItemModel::modelReset, this, &Board::shownArrowChanged);
     QObject::connect(this, &Board::selectionChanged, this, &Board::groupingChanged);
     QObject::connect(this, &QAbstractItemModel::modelReset, this, &Board::groupingChanged);
@@ -384,6 +398,20 @@ QString Board::shownArrow() const {
     return any ? shown : m_arrow;
 }
 
+QString Board::shownRoute() const {
+    QString shown;
+    bool any = false;
+    for (const BoardItem &item : m_items) {
+        if (!m_selected.contains(item.id) || !item.isConnector())
+            continue;
+        if (any && item.route != shown)
+            return QStringLiteral("mixed");
+        shown = item.route;
+        any = true;
+    }
+    return any ? shown : m_route;
+}
+
 QString Board::shownStroke() const {
     QString shown;
     bool any = false;
@@ -420,7 +448,7 @@ QHash<int, QByteArray> Board::roleNames() const {
     return {{IdRole, "itemId"}, {KindRole, "kind"}, {XRole, "ix"}, {YRole, "iy"}, {WRole, "iw"}, {HRole, "ih"},
             {LabelRole, "label"}, {FillRole, "fill"}, {FontSizeRole, "fontSize"}, {SelectedRole, "selected"},
             {X1Role, "x1"}, {Y1Role, "y1"}, {X2Role, "x2"}, {Y2Role, "y2"}, {RotationRole, "rot"}, {IconRole, "iconName"}, {ImageRole, "imageName"},
-            {StrokeRole, "strokeStyle"}, {ArrowRole, "arrowStyle"}};
+            {StrokeRole, "strokeStyle"}, {ArrowRole, "arrowStyle"}, {RouteRole, "routeStyle"}, {BendsRole, "bendPoints"}};
 }
 
 QVariant Board::data(const QModelIndex &index, int role) const {
@@ -447,6 +475,17 @@ QVariant Board::data(const QModelIndex &index, int role) const {
     case ImageRole: return item.image;
     case StrokeRole: return item.stroke;
     case ArrowRole: return item.arrow;
+    case RouteRole: return item.route;
+    // Only a connector that bends needs its corners; a straight one is
+    // drawn from its two ends.
+    case BendsRole: {
+        QVariantList points;
+        const QVector<QPointF> course = this->course(item);
+        if (course.size() > 2)
+            for (const QPointF &point : course)
+                points.append(point);
+        return points;
+    }
     }
     return {};
 }
@@ -466,18 +505,50 @@ QLineF Board::line(const BoardItem &item) const {
     if (item.isLine())
         return {item.x, item.y, item.x + item.w, item.y + item.h};
     if (item.isConnector()) {
-        const BoardItem *a = find(item.from), *b = find(item.to);
-        if (a && b)
-            return {edge(*a, worldAnchor(*b)), edge(*b, worldAnchor(*a))};
+        const QVector<QPointF> points = course(item);
+        if (points.size() >= 2)
+            return {points.first(), points.last()};
     }
     return {};
 }
 
-QRectF Board::bounds(const BoardItem &item) const {
-    if (item.isConnector()) {
-        const QLineF l = line(item);
-        return QRectF(l.p1(), l.p2()).normalized();
+// An elbow leaves its first shape level when the two are further apart
+// side by side than one above the other, and upright otherwise, from the
+// middle of the side facing the other shape. It turns twice, halfway
+// across, and enters the second shape the way it left the first, so an
+// arrow at either end points straight into its shape.
+QVector<QPointF> Board::course(const BoardItem &item) const {
+    const BoardItem *a = find(item.from), *b = find(item.to);
+    if (!item.isConnector() || !a || !b)
+        return {};
+    const QPointF ca = worldAnchor(*a), cb = worldAnchor(*b);
+    if (item.route != QLatin1String("elbow"))
+        return {edge(*a, cb), edge(*b, ca)};
+    const QRectF ra = bounds(*a), rb = bounds(*b);
+    const double apartX = std::max(ra.left(), rb.left()) - std::min(ra.right(), rb.right());
+    const double apartY = std::max(ra.top(), rb.top()) - std::min(ra.bottom(), rb.bottom());
+    // Far enough that the way out of a shape is level or upright however
+    // large the shape is.
+    const double far = 1e6;
+    if (apartX >= apartY) {
+        const double way = cb.x() >= ca.x() ? 1 : -1;
+        const QPointF start = edge(*a, ca + QPointF(way * far, 0)), end = edge(*b, cb - QPointF(way * far, 0));
+        if (std::abs(start.y() - end.y()) < 0.5)
+            return {start, end};
+        const double middle = (start.x() + end.x()) / 2;
+        return {start, {middle, start.y()}, {middle, end.y()}, end};
     }
+    const double way = cb.y() >= ca.y() ? 1 : -1;
+    const QPointF start = edge(*a, ca + QPointF(0, way * far)), end = edge(*b, cb - QPointF(0, way * far));
+    if (std::abs(start.x() - end.x()) < 0.5)
+        return {start, end};
+    const double middle = (start.y() + end.y()) / 2;
+    return {start, {start.x(), middle}, {end.x(), middle}, end};
+}
+
+QRectF Board::bounds(const BoardItem &item) const {
+    if (item.isConnector())
+        return QPolygonF(course(item)).boundingRect();
     const QRectF box = QRectF(item.x, item.y, item.w, item.h).normalized();
     if (item.rotation == 0 || !item.isShape())
         return box;
@@ -665,6 +736,7 @@ int Board::link(int from, int to) {
     item.from = from;
     item.to = to;
     item.arrow = m_arrow;
+    item.route = m_route;
     return insert(item);
 }
 
@@ -687,6 +759,7 @@ int Board::linkToNew(int from, double x, double y) {
     connector.from = from;
     connector.to = id;
     connector.arrow = m_arrow;
+    connector.route = m_route;
     insert(connector);
     setSelection({id});
     return id;
@@ -695,7 +768,7 @@ int Board::linkToNew(int from, double x, double y) {
 // Tells the views a set of items moved or changed size, and with them every
 // connector that ends on one of them.
 void Board::geometryChanged(const QSet<int> &ids) {
-    static const QList<int> roles{XRole, YRole, WRole, HRole, X1Role, Y1Role, X2Role, Y2Role, RotationRole};
+    static const QList<int> roles{XRole, YRole, WRole, HRole, X1Role, Y1Role, X2Role, Y2Role, RotationRole, BendsRole};
     for (int i = 0; i < m_items.size(); ++i) {
         const BoardItem &item = m_items[i];
         if (ids.contains(item.id) || (item.isConnector() && (ids.contains(item.from) || ids.contains(item.to))))
@@ -1077,6 +1150,29 @@ void Board::setSelectionArrow(const QString &arrow) {
     emit changed();
 }
 
+void Board::setSelectionRoute(const QString &route) {
+    const QString style = routes().contains(route) ? route : QString();
+    if (style != m_route) {
+        m_route = style;
+        emit shownRouteChanged();
+    }
+    bool any = false;
+    for (const BoardItem &item : m_items)
+        any = any || (m_selected.contains(item.id) && item.isConnector() && item.route != style);
+    if (!any)
+        return;
+    checkpoint();
+    for (int i = 0; i < m_items.size(); ++i) {
+        BoardItem &item = m_items[i];
+        if (!m_selected.contains(item.id) || !item.isConnector() || item.route == style)
+            continue;
+        item.route = style;
+        emit dataChanged(index(i), index(i), {RouteRole, BendsRole, X1Role, Y1Role, X2Role, Y2Role});
+    }
+    emit selectionGeometryChanged();
+    emit changed();
+}
+
 void Board::removeIds(QSet<int> ids) {
     // A connector goes with either of its shapes.
     for (const BoardItem &item : m_items)
@@ -1188,7 +1284,11 @@ int Board::itemAt(double x, double y, double tolerance) const {
                 continue;
             bool hit = false;
             const QPointF p = toLocal(item, point);
-            if (!item.isShape()) {
+            if (item.isConnector()) {
+                const QVector<QPointF> points = course(item);
+                for (int k = 0; k + 1 < points.size() && !hit; ++k)
+                    hit = distanceToSegment(p, {points[k], points[k + 1]}) <= tolerance + 2;
+            } else if (!item.isShape()) {
                 hit = !line(item).isNull() && distanceToSegment(p, line(item)) <= tolerance + 2;
             } else if (item.kind == QLatin1String("ellipse")) {
                 const double hw = item.w / 2 + tolerance, hh = item.h / 2 + tolerance;
