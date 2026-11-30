@@ -328,14 +328,18 @@ Item {
         if (editing)
             commitEdit()
         const it = board.item(id)
-        if (!it.kind || it.kind === "line" || it.kind === "connector" || it.kind === "icon" || it.kind === "image")
+        if (!it.kind || it.kind === "line" || it.kind === "icon" || it.kind === "image")
             return
         board.checkpoint()
         board.selectOnly(id)
         editingKind = it.kind
-        editBox = Qt.rect(it.x, it.y, it.w, it.h)
-        editRotation = it.rotation
-        editor.font.pixelSize = it.kind === "text" ? it.fontSize : it.kind === "frame" ? 13 : 18
+        // A connection's label is written where it shows, halfway along,
+        // in a box as wide as a label wraps at.
+        const at = it.kind === "connector" ? board.labelPointOf(id) : null
+        editBox = at ? Qt.rect(at.x - 108, at.y, 216, 0) : Qt.rect(it.x, it.y, it.w, it.h)
+        editRotation = it.kind === "connector" ? 0 : it.rotation
+        editor.font.pixelSize = it.kind === "text" ? it.fontSize : it.kind === "frame" ? 13
+                              : it.kind === "connector" ? 16 : 18
         editor.text = it.text
         editingId = id
         recolorEditor()
@@ -1402,9 +1406,14 @@ Item {
                     roleValue: "connector"
                     Stroke {
                         required property var bendPoints
+                        required property string label
+                        required property point labelAt
                         zoom: view.zoom
                         connector: true
                         bends: bendPoints
+                        words: label
+                        wordsAt: labelAt
+                        editingId: view.editingId
                     }
                 }
             }
@@ -1441,6 +1450,16 @@ Item {
                 origin.x: view.editBox.x + view.editBox.width / 2 - editor.x
                 origin.y: view.editBox.y + view.editBox.height / 2 - editor.y
                 angle: view.editRotation
+            }
+            // A label being written on a connection hides the line under it.
+            Rectangle {
+                z: -1
+                visible: view.editingKind === "connector"
+                anchors.fill: parent
+                anchors.margins: -4
+                color: theme.background
+                border.color: theme.accent
+                radius: Math.min(4, theme.radius)
             }
             onTextChanged: if (view.editing) board.setText(view.editingId, text)
             onActiveFocusChanged: if (!activeFocus) view.commitEdit()
@@ -1757,6 +1776,10 @@ Item {
         // coordinates; empty for one that runs straight.
         property var bends: []
         readonly property bool bent: bends.length > 2
+        // A connection's label, and where it sits on the canvas.
+        property string words: ""
+        property point wordsAt
+        property int editingId: 0
         // A bent connection is drawn as it runs, from where it starts.
         readonly property var course: bent ? bends.map(p => Qt.point(p.x - x1, p.y - y1)) : []
         function pieceLength(a, b) { return Math.hypot(b.x - a.x, b.y - a.y) }
@@ -1873,6 +1896,38 @@ Item {
                 PathLine { x: 0; y: 0 }
             }
         }
+        // The label, upright whichever way the line runs, on the board's
+        // own color so the line doesn't run through the words. Where it
+        // sits is carried into the stroke's turned coordinates.
+        Rectangle {
+            id: wordsBox
+            objectName: "connectionLabel"
+            readonly property real turn: -stroke.rotation * Math.PI / 180
+            readonly property real dx: stroke.wordsAt.x - stroke.x1
+            readonly property real dy: stroke.wordsAt.y - stroke.y1
+            visible: stroke.connector && stroke.words !== "" && stroke.editingId !== stroke.itemId
+            z: 2
+            x: dx * Math.cos(turn) - dy * Math.sin(turn) - width / 2
+            y: dx * Math.sin(turn) + dy * Math.cos(turn) - height / 2
+            rotation: -stroke.rotation
+            width: wordsText.width + 12
+            height: wordsText.implicitHeight + 6
+            radius: Math.min(4, theme.radius)
+            color: theme.background
+            border.color: stroke.selected ? theme.accent : "transparent"
+            border.width: 2 / stroke.zoom
+            Text {
+                id: wordsText
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, 200)
+                text: stroke.words
+                color: theme.foreground
+                font.pixelSize: 16
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+            }
+        }
+
         Shape {
             visible: stroke.headAtStart
             x: stroke.startTip.x

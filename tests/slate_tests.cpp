@@ -1148,6 +1148,52 @@ private slots:
         QCOMPARE(board.find(ab)->route, QString("elbow"));
     }
 
+    void connectionsCarryALabel() {
+        Board board;
+        const int a = board.add("rect", 0, 0, 100, 100);
+        const int b = board.add("rect", 400, 0, 100, 100);
+        const int wire = board.link(a, b);
+        // It sits halfway between the outlines, and is hit there even
+        // away from the line, as far as its words reach.
+        QVERIFY(board.labelBox(*board.find(wire)).isEmpty());
+        QCOMPARE(board.itemAt(250, 58, 0), 0);
+        board.setText(wire, "Approved and shipped");
+        QCOMPARE(board.find(wire)->text, QString("Approved and shipped"));
+        const QPointF middle = board.labelPoint(*board.find(wire));
+        QVERIFY(std::abs(middle.x() - 250) < 0.01 && std::abs(middle.y() - 50) < 0.01);
+        const QRectF box = board.labelBox(*board.find(wire));
+        QVERIFY(box.contains(middle));
+        QVERIFY(box.width() <= Board::labelWidth + 12);
+        QVERIFY(box.height() > 12);
+        QCOMPARE(board.itemAt(box.left() + 2, box.bottom() - 2, 0), wire);
+        // Bent, it is halfway along the way it runs: on the upright piece
+        // between two shapes level with each other's corners.
+        const int c = board.add("rect", 400, 400, 100, 100);
+        const int bent = board.link(a, c);
+        board.selectOnly(bent);
+        board.setSelectionRoute("elbow");
+        const QVector<QPointF> course = board.course(*board.find(bent));
+        QCOMPARE(course.size(), 4);
+        const QPointF half = board.labelPoint(*board.find(bent));
+        QVERIFY(std::abs(half.x() - course[1].x()) < 0.01);
+        QVERIFY(std::abs(half.y() - (course[1].y() + course[2].y()) / 2) < 0.01);
+        // It moves with the connection, is saved with it, and a line still
+        // takes no words.
+        QSignalSpy moved(&board, &QAbstractItemModel::dataChanged);
+        board.setGeometry(b, 400, 100, 100, 100);
+        bool told = false;
+        for (const auto &signal : moved)
+            told = told || signal.at(2).value<QList<int>>().contains(Board::LabelAtRole);
+        QVERIFY(told);
+        Board again;
+        again.load(board.toJson());
+        QCOMPARE(again.find(wire)->text, QString("Approved and shipped"));
+        const int line = board.add("line", 0, 600, 100, 0);
+        board.setText(line, "No");
+        QCOMPARE(board.find(line)->text, QString());
+        board.setSelectionRoute("");
+    }
+
     void connectionsPointEitherWayOrNeither() {
         Board board;
         QSignalSpy shown(&board, &Board::shownArrowChanged);
@@ -1325,7 +1371,7 @@ private slots:
         board->add("line", 0, 500, 200, 40);
         const int words = board->add("text", 300, 500, 90, 30);
         board->setText(words, "Loose words");
-        board->link(plan, note);
+        board->setText(board->link(plan, note), "Rings");
         board->addIcon("star", 500, 300, 64, 64);
         const QVariantMap photo = backend.importImage(
             QUrl::fromLocalFile(pictureAt(downloads.path() + "/../photo.png", 40, 30)));
@@ -1349,6 +1395,8 @@ private slots:
         QVERIFY(drawing.contains("Plan"));
         QVERIFY(drawing.contains("Call Pat"));
         QVERIFY(drawing.contains("Loose words"));
+        // A connection's label is in it too.
+        QVERIFY(drawing.contains("Rings"));
         QVERIFY(drawing.toLower().contains("#7aa2f7"));
         // The picture is in the file itself.
         QCOMPARE(drawing.count("<image"), 1);
@@ -2485,6 +2533,46 @@ private slots:
         QCOMPARE(board->find(wire)->route, QString());
         QTest::keyClick(window, Qt::Key_E);
         QCOMPARE(board->find(wire)->route, QString("elbow"));
+        // Enter writes a label on it, halfway along, and Enter finishes.
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(view->property("editing").toBool());
+        QCOMPARE(view->property("editingKind").toString(), QString("connector"));
+        for (char letter : {'y', 'e', 's'})
+            QTest::keyClick(window, letter);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY(!view->property("editing").toBool());
+        QCOMPARE(board->find(wire)->text, QString("yes"));
+        // The one label shown among the connections'.
+        std::function<QQuickItem *(QQuickItem *)> shownLabel = [&](QQuickItem *item) -> QQuickItem * {
+            if (item->objectName() == QLatin1String("connectionLabel") && item->isVisible())
+                return item;
+            const auto children = item->childItems();
+            for (QQuickItem *child : children)
+                if (QQuickItem *found = shownLabel(child))
+                    return found;
+            return nullptr;
+        };
+        QQuickItem *wireLabel = shownLabel(view);
+        QVERIFY(wireLabel);
+        const QPointF labelMiddle = wireLabel->mapToItem(view, QPointF(wireLabel->width() / 2, wireLabel->height() / 2));
+        const QPointF expected = board->labelPoint(*board->find(wire));
+        const double zoomHere = view->property("zoom").toDouble();
+        QVERIFY(std::abs(labelMiddle.x() - (expected.x() * zoomHere + view->property("camX").toDouble())) < 1);
+        QVERIFY(std::abs(labelMiddle.y() - (expected.y() * zoomHere + view->property("camY").toDouble())) < 1);
+        // A double click on the label takes it up again. The connection is
+        // far out on the board, so the view goes to it first.
+        const QVariant wasX = view->property("camX"), wasY = view->property("camY");
+        view->setProperty("camX", view->width() / 2 - expected.x() * zoomHere);
+        view->setProperty("camY", view->height() / 2 - expected.y() * zoomHere);
+        board->clearSelection();
+        QTRY_VERIFY(window->contentItem()->contains(wireLabel->mapToScene({4, 4})));
+        QTest::mouseDClick(window, Qt::LeftButton, {}, wireLabel->mapToScene({4, 4}).toPoint());
+        QTRY_VERIFY(view->property("editing").toBool());
+        QCOMPARE(view->property("editingId").toInt(), wire);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(!view->property("editing").toBool());
+        view->setProperty("camX", wasX);
+        view->setProperty("camY", wasY);
         board->selectOnly(endA);
         board->toggle(endB);
         board->removeSelection();

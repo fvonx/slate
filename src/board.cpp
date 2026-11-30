@@ -3,6 +3,7 @@
 #include "icons.h"
 
 #include <QClipboard>
+#include <QFontMetricsF>
 #include <QGuiApplication>
 #include <QJsonDocument>
 #include <QMap>
@@ -448,7 +449,7 @@ QHash<int, QByteArray> Board::roleNames() const {
     return {{IdRole, "itemId"}, {KindRole, "kind"}, {XRole, "ix"}, {YRole, "iy"}, {WRole, "iw"}, {HRole, "ih"},
             {LabelRole, "label"}, {FillRole, "fill"}, {FontSizeRole, "fontSize"}, {SelectedRole, "selected"},
             {X1Role, "x1"}, {Y1Role, "y1"}, {X2Role, "x2"}, {Y2Role, "y2"}, {RotationRole, "rot"}, {IconRole, "iconName"}, {ImageRole, "imageName"},
-            {StrokeRole, "strokeStyle"}, {ArrowRole, "arrowStyle"}, {RouteRole, "routeStyle"}, {BendsRole, "bendPoints"}};
+            {StrokeRole, "strokeStyle"}, {ArrowRole, "arrowStyle"}, {RouteRole, "routeStyle"}, {BendsRole, "bendPoints"}, {LabelAtRole, "labelAt"}};
 }
 
 QVariant Board::data(const QModelIndex &index, int role) const {
@@ -476,6 +477,7 @@ QVariant Board::data(const QModelIndex &index, int role) const {
     case StrokeRole: return item.stroke;
     case ArrowRole: return item.arrow;
     case RouteRole: return item.route;
+    case LabelAtRole: return labelPoint(item);
     // Only a connector that bends needs its corners; a straight one is
     // drawn from its two ends.
     case BendsRole: {
@@ -510,6 +512,35 @@ QLineF Board::line(const BoardItem &item) const {
             return {points.first(), points.last()};
     }
     return {};
+}
+
+QPointF Board::labelPoint(const BoardItem &item) const {
+    const QVector<QPointF> points = course(item);
+    if (points.isEmpty())
+        return {};
+    double total = 0;
+    for (int i = 0; i + 1 < points.size(); ++i)
+        total += QLineF(points[i], points[i + 1]).length();
+    double left = total / 2;
+    for (int i = 0; i + 1 < points.size(); ++i) {
+        const QLineF piece(points[i], points[i + 1]);
+        if (left <= piece.length())
+            return piece.length() > 0 ? piece.pointAt(left / piece.length()) : piece.p1();
+        left -= piece.length();
+    }
+    return points.last();
+}
+
+QRectF Board::labelBox(const BoardItem &item) const {
+    if (!item.isConnector() || item.text.isEmpty())
+        return {};
+    QFont font = QGuiApplication::font();
+    font.setPixelSize(labelSize);
+    const QRectF words = QFontMetricsF(font).boundingRect(QRectF(0, 0, labelWidth, 100000),
+                                                          Qt::AlignHCenter | Qt::TextWordWrap, item.text);
+    const QSizeF size(words.width() + 12, words.height() + 6);
+    const QPointF middle = labelPoint(item);
+    return {middle.x() - size.width() / 2, middle.y() - size.height() / 2, size.width(), size.height()};
 }
 
 // An elbow leaves its first shape level when the two are further apart
@@ -768,7 +799,7 @@ int Board::linkToNew(int from, double x, double y) {
 // Tells the views a set of items moved or changed size, and with them every
 // connector that ends on one of them.
 void Board::geometryChanged(const QSet<int> &ids) {
-    static const QList<int> roles{XRole, YRole, WRole, HRole, X1Role, Y1Role, X2Role, Y2Role, RotationRole, BendsRole};
+    static const QList<int> roles{XRole, YRole, WRole, HRole, X1Role, Y1Role, X2Role, Y2Role, RotationRole, BendsRole, LabelAtRole};
     for (int i = 0; i < m_items.size(); ++i) {
         const BoardItem &item = m_items[i];
         if (ids.contains(item.id) || (item.isConnector() && (ids.contains(item.from) || ids.contains(item.to))))
@@ -826,7 +857,8 @@ void Board::moveSelection(double dx, double dy) {
 
 void Board::setText(int id, const QString &text) {
     const int r = row(id);
-    if (r < 0 || !m_items[r].isShape() || m_items[r].text == text)
+    // Shapes are written on, and connections labelled; a line is neither.
+    if (r < 0 || m_items[r].isLine() || m_items[r].text == text)
         return;
     m_items[r].text = text;
     emit dataChanged(index(r), index(r), {LabelRole});
@@ -1167,7 +1199,7 @@ void Board::setSelectionRoute(const QString &route) {
         if (!m_selected.contains(item.id) || !item.isConnector() || item.route == style)
             continue;
         item.route = style;
-        emit dataChanged(index(i), index(i), {RouteRole, BendsRole, X1Role, Y1Role, X2Role, Y2Role});
+        emit dataChanged(index(i), index(i), {RouteRole, BendsRole, LabelAtRole, X1Role, Y1Role, X2Role, Y2Role});
     }
     emit selectionGeometryChanged();
     emit changed();
@@ -1285,6 +1317,8 @@ int Board::itemAt(double x, double y, double tolerance) const {
             bool hit = false;
             const QPointF p = toLocal(item, point);
             if (item.isConnector()) {
+                // Its label is part of it.
+                hit = labelBox(item).adjusted(-tolerance, -tolerance, tolerance, tolerance).contains(p);
                 const QVector<QPointF> points = course(item);
                 for (int k = 0; k + 1 < points.size() && !hit; ++k)
                     hit = distanceToSegment(p, {points[k], points[k + 1]}) <= tolerance + 2;
@@ -1333,6 +1367,11 @@ int Board::shapeAt(double x, double y, double margin) const {
 }
 
 // A frame's name sits above its top left corner, as wide as the frame.
+QPointF Board::labelPointOf(int id) const {
+    const BoardItem *item = find(id);
+    return item ? labelPoint(*item) : QPointF();
+}
+
 int Board::frameLabelAt(double x, double y, double height) const {
     for (int i = m_items.size() - 1; i >= 0; --i) {
         const BoardItem &item = m_items[i];

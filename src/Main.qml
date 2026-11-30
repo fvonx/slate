@@ -1542,7 +1542,7 @@ ApplicationWindow {
             { keys: "X · T T", action: qsTr("Write text") },
             { keys: "C", action: qsTr("Connect two shapes") },
             { keys: "V · Esc", action: qsTr("Select and move") },
-            { keys: "Enter", action: qsTr("Write on the selected shape") },
+            { keys: "Enter", action: qsTr("Write on the selected shape, or label the connection") },
             { keys: "1 – 8", action: qsTr("Color the selection") },
             { keys: "S", action: qsTr("Make the border solid, dashed or dotted") },
             { keys: "A", action: qsTr("Move a connection's arrow to its other end, or take it away") },

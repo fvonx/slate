@@ -225,6 +225,18 @@ void paintBoard(QPainter &painter, const Board &board, const BoardLook &look) {
             if (item.arrow == QLatin1String("start"))
                 std::reverse(points.begin(), points.end());
             paintStroke(painter, points, look.foreground, item.arrow != QLatin1String("none"), item.stroke);
+            // Its label sits on it halfway along, on the board's own color
+            // so the line doesn't run through the words.
+            const QRectF box = board.labelBox(item);
+            if (!box.isEmpty()) {
+                const double corner = std::min(4, look.radius);
+                painter.setPen(Qt::NoPen);
+                painter.setBrush(look.background);
+                painter.drawRoundedRect(box, corner, corner);
+                painter.setFont(fontOf(Board::labelSize));
+                painter.setPen(look.foreground);
+                painter.drawText(box, Qt::AlignCenter | Qt::TextWordWrap, item.text);
+            }
         }
     for (const BoardItem &item : board.items()) {
         if (item.isConnector() || item.isFrame())

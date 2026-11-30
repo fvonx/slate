@@ -84,7 +84,7 @@ class Board : public QAbstractListModel {
 public:
     enum Role {
         IdRole = Qt::UserRole + 1, KindRole, XRole, YRole, WRole, HRole, LabelRole, FillRole, FontSizeRole,
-        SelectedRole, X1Role, Y1Role, X2Role, Y2Role, RotationRole, IconRole, ImageRole, StrokeRole, ArrowRole, RouteRole, BendsRole
+        SelectedRole, X1Role, Y1Role, X2Role, Y2Role, RotationRole, IconRole, ImageRole, StrokeRole, ArrowRole, RouteRole, BendsRole, LabelAtRole
     };
 
     explicit Board(QObject *parent = nullptr);
@@ -143,6 +143,13 @@ public:
     // from to the one it was drawn to: its two ends when it is straight,
     // and the corners between them when it bends.
     QVector<QPointF> course(const BoardItem &item) const;
+    // Where a connector's label sits: halfway along it, however it runs.
+    QPointF labelPoint(const BoardItem &item) const;
+    // The box a connector's label takes up, its words wrapped at
+    // `labelWidth` and padded, in the window's font as it is drawn.
+    QRectF labelBox(const BoardItem &item) const;
+    static constexpr double labelWidth = 200;
+    static constexpr int labelSize = 16;
     QRectF bounds(const BoardItem &item) const;
 
     // Adding, and everything else that is one step to the user, checkpoints
@@ -204,6 +211,7 @@ public:
     Q_INVOKABLE int shapeAt(double x, double y, double margin) const;
     // The frame whose name, `height` tall above its top, is under a point.
     Q_INVOKABLE int frameLabelAt(double x, double y, double height) const;
+    Q_INVOKABLE QPointF labelPointOf(int id) const;
     // What is in a frame: everything that lies wholly inside it.
     QSet<int> contents(int frameId) const;
     Q_INVOKABLE QVariantMap item(int id) const;
