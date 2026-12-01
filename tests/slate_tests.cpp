@@ -1148,6 +1148,105 @@ private slots:
         QCOMPARE(board.find(ab)->route, QString("elbow"));
     }
 
+    void lockedThingsStayAsTheyAre() {
+        Board board;
+        const int frame = board.add("frame", -50, -50, 600, 400);
+        const int picture = board.add("rect", 0, 0, 200, 100);
+        const int note = board.add("postit", 300, 0, 100, 100);
+        const int far = board.add("ellipse", 800, 0, 100, 100);
+        const int wire = board.link(picture, far);
+        board.selectOnly(picture);
+        board.setSelectionColor("");
+        board.setSelectionStroke("");
+
+        // Locked, it is still selected, and says so.
+        board.toggleLock();
+        QVERIFY(board.find(picture)->locked);
+        QVERIFY(board.selectionLocked());
+        QCOMPARE(board.selectionCount(), 1);
+        QVERIFY(board.data(board.index(board.items().indexOf(*board.find(picture))), Board::LockedRole).toBool());
+        const BoardItem before = *board.find(picture);
+
+        // Nothing changes it: moving, sizing, turning, coloring, writing,
+        // ordering, grouping, lining up, or deleting.
+        board.moveSelection(40, 40);
+        board.beginScale();
+        board.scaleSelectionTo(0, 0, 400, 400);
+        board.setGeometry(picture, 5, 5, 50, 50);
+        board.rotateSelection(15);
+        board.setRotation(picture, 30);
+        board.setSelectionColor("blue");
+        board.setSelectionStroke("dashed");
+        board.setText(picture, "Moved");
+        board.bringToFront();
+        board.alignSelection("left");
+        board.removeSelection();
+        QCOMPARE(*board.find(picture), before);
+        QCOMPARE(board.outlineSide(picture, 200, 50, 4), QString());
+        // What is picked still becomes what new shapes take.
+        QCOMPARE(board.shownColor(), QString());
+        board.clearSelection();
+        QCOMPARE(board.add("rect", 0, 600, 10, 10) > 0, true);
+        QCOMPARE(board.find(board.items().last().id)->color, QString("blue"));
+        board.undo();
+        board.setSelectionColor("");
+        board.setSelectionStroke("");
+
+        // Select all and a band leave it out, and so does a selection it
+        // would only be part of; connections to it work as ever.
+        board.selectAll();
+        QVERIFY(!board.isSelected(picture));
+        QVERIFY(!board.selectionLocked());
+        board.selectInRect(-10, -10, 450, 150, false);
+        QVERIFY(!board.isSelected(picture));
+        QVERIFY(board.isSelected(note));
+        board.toggle(picture);
+        QVERIFY(!board.isSelected(picture));
+        QVERIFY(board.find(wire));
+        QVERIFY(board.link(note, picture));
+
+        // The frame it is in moves and goes without it.
+        board.selectOnly(frame);
+        board.moveSelection(10, 0);
+        QCOMPARE(board.find(picture)->x, 0.0);
+        QCOMPARE(board.find(note)->x, 310.0);
+        board.beginMove();
+        board.moveSelection(10, 0);
+        board.endMove();
+        QCOMPARE(board.find(picture)->x, 0.0);
+
+        // A copy is not locked; the lock is saved; one undo takes it off.
+        board.selectOnly(picture);
+        QVERIFY(board.duplicate(0, 0, false));
+        QVERIFY(!board.find(board.selectedId())->locked);
+        Board again;
+        again.load(board.toJson());
+        QVERIFY(again.find(picture)->locked);
+        QVERIFY(!again.find(note)->locked);
+        board.selectOnly(frame);
+        board.removeSelection();
+        QVERIFY(board.find(picture));
+        QVERIFY(!board.find(note));
+        board.undo();
+
+        // Locking several that are partly locked locks them all; again
+        // unlocks them all. A connection is never locked.
+        board.selectOnly(note);
+        board.toggle(wire);
+        board.toggleLock();
+        QVERIFY(board.find(note)->locked);
+        QVERIFY(!board.find(wire)->locked);
+        board.selectOnly(picture);
+        board.toggleLock();
+        QVERIFY(!board.find(picture)->locked);
+        QVERIFY(!board.selectionLocked());
+        board.moveSelection(5, 0);
+        QCOMPARE(board.find(picture)->x, 5.0);
+        board.undo();
+        board.undo();
+        QVERIFY(board.find(picture)->locked);
+    }
+
     void connectionsCarryALabel() {
         Board board;
         const int a = board.add("rect", 0, 0, 100, 100);
@@ -2823,6 +2922,90 @@ private slots:
         // A Material popup animates out: `opened` drops at once, `visible` after.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+
+        // Ctrl+L locks the selection where it is: a drag on it draws a band
+        // instead of moving it, a click selects it with a lock beside it,
+        // Delete only says how to unlock it, and Ctrl+L again unlocks it.
+        {
+            const double z = view->property("zoom").toDouble();
+            const double camX = view->property("camX").toDouble(), camY = view->property("camY").toDouble();
+            auto onScreen = [&](double x, double y) {
+                return view->mapToScene({x * z + camX, y * z + camY}).toPoint();
+            };
+            const QPointF middle((view->width() / 2 - camX) / z, (view->height() / 2 - camY) / z);
+            const int fixed = board->add("rect", middle.x() - 100, middle.y() - 60, 200, 120);
+            QTest::keyClick(window, Qt::Key_Escape);
+            board->selectOnly(fixed);
+            QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+            QVERIFY(board->find(fixed)->locked);
+            QCOMPARE(noticeLabel->property("text").toString(), QString("Locked. Ctrl+L unlocks it."));
+            board->clearSelection();
+            const QPoint from = onScreen(middle.x() - 50, middle.y());
+            QTest::mousePress(window, Qt::LeftButton, {}, from);
+            for (int step = 1; step <= 5; ++step)
+                QTest::mouseMove(window, from + QPoint(step * 20, step * 10));
+            QCOMPARE(view->property("mode").toString(), QString("band"));
+            QTest::mouseRelease(window, Qt::LeftButton, {}, from + QPoint(100, 50));
+            QCOMPARE(board->find(fixed)->x, middle.x() - 100);
+            QVERIFY(!board->isSelected(fixed));
+            QTest::mouseClick(window, Qt::LeftButton, {}, from);
+            QCOMPARE(board->selectedId(), fixed);
+            std::function<QQuickItem *(QQuickItem *)> shownBadge = [&](QQuickItem *item) -> QQuickItem * {
+                if (item->objectName() == QLatin1String("lockBadge") && item->isVisible())
+                    return item;
+                const auto children = item->childItems();
+                for (QQuickItem *child : children)
+                    if (QQuickItem *found = shownBadge(child))
+                        return found;
+                return nullptr;
+            };
+            QQuickItem *badge = shownBadge(view);
+            QVERIFY(badge);
+            QVERIFY(view->property("handleList").toList().isEmpty());
+            // It sits on the top corner of the shape's outline, both drawn
+            // over the board: a shape over that corner, drawn later,
+            // doesn't hide them.
+            const QPointF corner = view->mapFromScene(onScreen(middle.x() + 100, middle.y() - 60));
+            const QPointF badgeMiddle = badge->mapToItem(view, QPointF(badge->width() / 2, badge->height() / 2));
+            QVERIFY(std::abs(badgeMiddle.x() - corner.x()) < 4);
+            QVERIFY(std::abs(badgeMiddle.y() - corner.y()) < 4);
+            const int neighbour = board->add("rect", middle.x() + 60, middle.y() - 100, 120, 70);
+            board->selectOnly(fixed);
+            QCOMPARE(board->itemAt(middle.x() + 100, middle.y() - 60, 0), neighbour);
+            QVERIFY(badge->parentItem()->objectName() == QLatin1String("lockedOutline"));
+            badge = badge->parentItem();
+            // The badge is painted after the layer the shapes are in.
+            std::function<QQuickItem *(QQuickItem *)> drawnShape = [&](QQuickItem *item) -> QQuickItem * {
+                if (item->property("itemId").toInt() == neighbour)
+                    return item;
+                const auto children = item->childItems();
+                for (QQuickItem *child : children)
+                    if (QQuickItem *found = drawnShape(child))
+                        return found;
+                return nullptr;
+            };
+            QQuickItem *layer = drawnShape(view);
+            QVERIFY(layer);
+            while (layer->parentItem() != badge->parentItem())
+                layer = layer->parentItem();
+            const auto siblings = badge->parentItem()->childItems();
+            QVERIFY(badge->z() > layer->z()
+                    || (badge->z() == layer->z() && siblings.indexOf(badge) > siblings.indexOf(layer)));
+            board->removeItem(neighbour);
+            board->selectOnly(fixed);
+            QTest::keyClick(window, Qt::Key_Delete);
+            QVERIFY(board->find(fixed));
+            QTest::keyClick(window, Qt::Key_Right);
+            QCOMPARE(board->find(fixed)->x, middle.x() - 100);
+            QTest::keyClick(window, Qt::Key_Return);
+            QVERIFY(!view->property("editing").toBool());
+            QTest::keyClick(window, Qt::Key_L, Qt::ControlModifier);
+            QVERIFY(!board->find(fixed)->locked);
+            QCOMPARE(noticeLabel->property("text").toString(), QString("Unlocked"));
+            QVERIFY(!shownBadge(view));
+            QTest::keyClick(window, Qt::Key_Delete);
+            QVERIFY(!board->find(fixed));
+        }
 
         // M and the picture in the toolbar ask for image files. What is
         // picked lands in the middle of the view, selected, as large as it

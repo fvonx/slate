@@ -31,6 +31,10 @@ struct BoardItem {
     // How a connector runs: empty for straight across, "elbow" for level
     // and upright pieces meeting at right angles.
     QString route;
+    // A locked thing stays as it is: it can be selected, connected to, and
+    // copied, but not moved, sized, turned, restyled, written on, or
+    // deleted until it is unlocked.
+    bool locked = false;
     int group = 0; // the group it is part of, or 0: grouped things are selected and arranged as one
 
     bool isConnector() const { return kind == QLatin1String("connector"); }
@@ -45,7 +49,7 @@ struct BoardItem {
     }
     bool operator==(const BoardItem &o) const {
         return id == o.id && kind == o.kind && x == o.x && y == o.y && w == o.w && h == o.h && text == o.text
-            && color == o.color && stroke == o.stroke && icon == o.icon && image == o.image && fontSize == o.fontSize && rotation == o.rotation && from == o.from && to == o.to && arrow == o.arrow && route == o.route && group == o.group;
+            && color == o.color && stroke == o.stroke && icon == o.icon && image == o.image && fontSize == o.fontSize && rotation == o.rotation && from == o.from && to == o.to && arrow == o.arrow && route == o.route && locked == o.locked && group == o.group;
     }
 };
 
@@ -73,6 +77,8 @@ class Board : public QAbstractListModel {
     Q_PROPERTY(bool connectorSelected READ connectorSelected NOTIFY selectionChanged)
     Q_PROPERTY(int arrangeCount READ arrangeCount NOTIFY groupingChanged)
     Q_PROPERTY(bool canGroup READ canGroup NOTIFY groupingChanged)
+    // Whether what is selected is locked, and so can't be changed.
+    Q_PROPERTY(bool selectionLocked READ selectionLocked NOTIFY selectionChanged)
     Q_PROPERTY(bool canUngroup READ canUngroup NOTIFY groupingChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY undoChanged)
@@ -84,7 +90,7 @@ class Board : public QAbstractListModel {
 public:
     enum Role {
         IdRole = Qt::UserRole + 1, KindRole, XRole, YRole, WRole, HRole, LabelRole, FillRole, FontSizeRole,
-        SelectedRole, X1Role, Y1Role, X2Role, Y2Role, RotationRole, IconRole, ImageRole, StrokeRole, ArrowRole, RouteRole, BendsRole, LabelAtRole
+        SelectedRole, X1Role, Y1Role, X2Role, Y2Role, RotationRole, IconRole, ImageRole, StrokeRole, ArrowRole, RouteRole, BendsRole, LabelAtRole, LockedRole
     };
 
     explicit Board(QObject *parent = nullptr);
@@ -113,6 +119,8 @@ public:
     // Two or more things that aren't one group already can be grouped, and
     // anything in a group can be taken out of it.
     bool canGroup() const;
+    QSet<int> lockedIds() const;
+    bool selectionLocked() const;
     bool canUngroup() const;
     QStringList iconNames() const;
     Q_INVOKABLE QString iconPath(const QString &name) const;
@@ -185,6 +193,9 @@ public:
     // line up, and change places in the pile as one. Groups among them are
     // taken into the new one; ungrouping lets every one go its own way.
     Q_INVOKABLE void groupSelection();
+    // Locks what is selected, or unlocks it when all of it is locked
+    // already. Connections follow their shapes and are never locked.
+    Q_INVOKABLE void toggleLock();
     Q_INVOKABLE void ungroupSelection();
     Q_INVOKABLE void bringToFront();
     Q_INVOKABLE void sendToBack();

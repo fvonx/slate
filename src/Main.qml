@@ -61,8 +61,22 @@ ApplicationWindow {
 
     property string renamingId: ""
 
-    function nudge(dx, dy) {
+    // What is locked stays; trying to change it says how to unlock it.
+    function stays() {
+        if (!board.selectionLocked)
+            return false
+        say(qsTr("Locked. Ctrl+L unlocks it."), false)
+        return true
+    }
+    function toggleLock() {
         if (board.selectionCount === 0)
+            return
+        board.toggleLock()
+        say(board.selectionLocked ? qsTr("Locked. Ctrl+L unlocks it.") : qsTr("Unlocked"), false)
+    }
+
+    function nudge(dx, dy) {
+        if (board.selectionCount === 0 || stays())
             return
         board.checkpoint()
         board.moveSelection(dx, dy)
@@ -228,7 +242,8 @@ ApplicationWindow {
     }
 
     Shortcut { sequences: ["Return", "Enter"]; enabled: win.keys; onActivated: if (board.selectedId) view.beginEdit(board.selectedId) }
-    Shortcut { sequences: ["Delete", "Backspace"]; enabled: win.keys; onActivated: board.removeSelection() }
+    Shortcut { sequences: ["Delete", "Backspace"]; enabled: win.keys; onActivated: if (!win.stays()) board.removeSelection() }
+    Shortcut { sequence: "Ctrl+L"; enabled: win.keys; onActivated: win.toggleLock() }
     Shortcut { sequences: [StandardKey.SelectAll]; enabled: win.keys; onActivated: board.selectAll() }
     Shortcut { sequences: [StandardKey.Copy]; enabled: win.keys; onActivated: board.copy() }
     Shortcut {
@@ -1552,6 +1567,7 @@ ApplicationWindow {
             { keys: "Shift", action: qsTr("Hold while resizing to keep the shape's proportions") },
             { keys: ",  .", action: qsTr("Rotate the selection") },
             { keys: "Delete", action: qsTr("Delete the selection") },
+            { keys: "Ctrl+L", action: qsTr("Lock the selection, or unlock it") },
             { keys: "Ctrl+C · Ctrl+V", action: qsTr("Copy and paste") },
             { keys: "Ctrl+D", action: qsTr("Duplicate") },
             { keys: "Ctrl+A", action: qsTr("Select everything") },

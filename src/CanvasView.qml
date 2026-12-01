@@ -328,7 +328,7 @@ Item {
         if (editing)
             commitEdit()
         const it = board.item(id)
-        if (!it.kind || it.kind === "line" || it.kind === "icon" || it.kind === "image")
+        if (!it.kind || it.kind === "line" || it.kind === "icon" || it.kind === "image" || it.locked)
             return
         board.checkpoint()
         board.selectOnly(id)
@@ -375,7 +375,7 @@ Item {
     // --- Pointer -------------------------------------------------------------
 
     readonly property var handleList: {
-        if (mode === "move" || editing || tool !== "select")
+        if (mode === "move" || editing || tool !== "select" || board.selectionLocked)
             return []
         // Several things selected are sized together, by the box around them.
         if (!board.selectedId) {
@@ -647,7 +647,10 @@ Item {
             const named = board.frameLabelAt(p.x, p.y, frameLabelHeight / zoom)
             const id = named || board.itemAt(p.x, p.y, 6 / zoom)
             bandFrame = 0
-            if (id && !named && !board.isSelected(id) && board.item(id).kind === "frame") {
+            // Something locked is like the canvas too, selected or not, so
+            // a drag across a locked picture behind everything draws a band.
+            const locked = id && board.item(id).locked
+            if (id && !named && ((!board.isSelected(id) && board.item(id).kind === "frame") || locked)) {
                 if (!shift)
                     board.clearSelection()
                 bandAdd = shift
@@ -944,7 +947,8 @@ Item {
         // canvas, a double click writes.
         const named = board.frameLabelAt(p.x, p.y, frameLabelHeight / zoom)
         const hit = board.itemAt(p.x, p.y, 6 / zoom)
-        const id = named || (hit && board.item(hit).kind !== "frame" ? hit : 0)
+        // On something locked, as on a frame, a double click writes anew.
+        const id = named || (hit && board.item(hit).kind !== "frame" && !board.item(hit).locked ? hit : 0)
         if (id)
             beginEdit(id)
         else
@@ -1477,6 +1481,35 @@ Item {
 
     // --- Guides, in screen coordinates -------------------------------------------
 
+    // What is selected and locked is outlined over the board, with a lock
+    // on its top corner that says why it has no handles. Both are drawn
+    // above every shape, so one beside or over it never hides them, and the
+    // lock sits on the outline it belongs to. One shape is outlined as it is
+    // turned; several by the box around them.
+    Rectangle {
+        id: lockedOutline
+        objectName: "lockedOutline"
+        readonly property bool one: board.selectedId !== 0
+        readonly property rect box: one ? board.selectedBox : board.selectionBounds
+        visible: board.selectionLocked && !view.editing
+        z: 20
+        x: view.sx(box.x) - 3
+        y: view.sy(box.y) - 3
+        width: box.width * view.zoom + 6
+        height: box.height * view.zoom + 6
+        rotation: one ? board.selectedRotation : 0
+        color: "transparent"
+        border.color: theme.accent
+        border.width: 2
+        radius: Math.min(4, theme.radius)
+
+        LockBadge {
+            x: parent.width - width / 2
+            y: -height / 2
+            rotation: -lockedOutline.rotation
+        }
+    }
+
     Rectangle {
         visible: view.mode === "band" && view.moved
         x: view.bandRect.x
@@ -1753,6 +1786,30 @@ Item {
                 border.color: theme.accent
                 border.width: 2
                 radius: Math.min(4, theme.radius)
+            }
+        }
+    }
+
+    component LockBadge: Rectangle {
+        id: badge
+        objectName: "lockBadge"
+        width: 22
+        height: 22
+        radius: Math.min(4, theme.radius)
+        color: theme.accent
+        Shape {
+            anchors.centerIn: parent
+            width: 24
+            height: 24
+            scale: 0.66
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: theme.accentForeground
+                strokeWidth: 2
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                joinStyle: ShapePath.RoundJoin
+                PathSvg { path: "M8 11 V8 A4 4 0 0 1 16 8 V11 M6 11 H18 V20 H6 Z" }
             }
         }
     }

@@ -80,6 +80,8 @@ QJsonObject itemToJson(const BoardItem &item) {
         o["rotation"] = item.rotation;
     if (item.group != 0)
         o["group"] = item.group;
+    if (item.locked)
+        o["locked"] = true;
     return o;
 }
 
@@ -132,9 +134,12 @@ BoardItem itemFromJson(const QJsonObject &o) {
         item.arrow = o.value("arrow").toString();
     if (item.isConnector() && routes().contains(o.value("route").toString()))
         item.route = o.value("route").toString();
-    // A connector follows its shapes, so it is in no group of its own.
-    if (!item.isConnector())
+    // A connector follows its shapes, so it is in no group of its own,
+    // and is never locked.
+    if (!item.isConnector()) {
         item.group = std::max(0, o.value("group").toInt());
+        item.locked = o.value("locked").toBool();
+    }
     // A frame stays upright, so what is in it is simply what is within its box.
     if (item.isShape() && !item.isFrame())
         item.rotation = normalized(o.value("rotation").toDouble());
@@ -344,11 +349,52 @@ int Board::arrangeCount() const {
     return n + groups.size();
 }
 
+QSet<int> Board::lockedIds() const {
+    QSet<int> ids;
+    for (const BoardItem &item : m_items)
+        if (item.locked)
+            ids.insert(item.id);
+    return ids;
+}
+
+bool Board::selectionLocked() const {
+    for (const BoardItem &item : m_items)
+        if (item.locked && m_selected.contains(item.id))
+            return true;
+    return false;
+}
+
+void Board::toggleLock() {
+    bool any = false, allLocked = true;
+    for (const BoardItem &item : m_items)
+        if (m_selected.contains(item.id) && !item.isConnector()) {
+            any = true;
+            allLocked = allLocked && item.locked;
+        }
+    if (!any)
+        return;
+    checkpoint();
+    for (int i = 0; i < m_items.size(); ++i) {
+        BoardItem &item = m_items[i];
+        if (!m_selected.contains(item.id) || item.isConnector() || item.locked == !allLocked)
+            continue;
+        item.locked = !allLocked;
+        emit dataChanged(index(i), index(i), {LockedRole});
+    }
+    emit selectionChanged();
+    emit groupingChanged();
+    emit changed();
+}
+
 bool Board::canGroup() const {
+    if (selectionLocked())
+        return false;
     return groupCount() >= 2 && (arrangeCount() >= 2 || !canUngroup());
 }
 
 bool Board::canUngroup() const {
+    if (selectionLocked())
+        return false;
     for (const BoardItem &item : m_items)
         if (item.group != 0 && m_selected.contains(item.id))
             return true;
@@ -449,7 +495,7 @@ QHash<int, QByteArray> Board::roleNames() const {
     return {{IdRole, "itemId"}, {KindRole, "kind"}, {XRole, "ix"}, {YRole, "iy"}, {WRole, "iw"}, {HRole, "ih"},
             {LabelRole, "label"}, {FillRole, "fill"}, {FontSizeRole, "fontSize"}, {SelectedRole, "selected"},
             {X1Role, "x1"}, {Y1Role, "y1"}, {X2Role, "x2"}, {Y2Role, "y2"}, {RotationRole, "rot"}, {IconRole, "iconName"}, {ImageRole, "imageName"},
-            {StrokeRole, "strokeStyle"}, {ArrowRole, "arrowStyle"}, {RouteRole, "routeStyle"}, {BendsRole, "bendPoints"}, {LabelAtRole, "labelAt"}};
+            {StrokeRole, "strokeStyle"}, {ArrowRole, "arrowStyle"}, {RouteRole, "routeStyle"}, {BendsRole, "bendPoints"}, {LabelAtRole, "labelAt"}, {LockedRole, "locked"}};
 }
 
 QVariant Board::data(const QModelIndex &index, int role) const {
@@ -478,6 +524,7 @@ QVariant Board::data(const QModelIndex &index, int role) const {
     case ArrowRole: return item.arrow;
     case RouteRole: return item.route;
     case LabelAtRole: return labelPoint(item);
+    case LockedRole: return item.locked;
     // Only a connector that bends needs its corners; a straight one is
     // drawn from its two ends.
     case BendsRole: {
@@ -810,7 +857,7 @@ void Board::geometryChanged(const QSet<int> &ids) {
 
 void Board::setGeometry(int id, double x, double y, double w, double h) {
     const int r = row(id);
-    if (r < 0 || m_items[r].isConnector())
+    if (r < 0 || m_items[r].isConnector() || m_items[r].locked)
         return;
     BoardItem &item = m_items[r];
     if (item.x == x && item.y == y && item.w == w && item.h == h)
@@ -827,7 +874,7 @@ void Board::setGeometry(int id, double x, double y, double w, double h) {
 }
 
 void Board::beginMove() {
-    m_carried = withContents(m_selected) - m_selected;
+    m_carried = withContents(m_selected) - m_selected - lockedIds();
     m_moving = true;
 }
 
@@ -838,9 +885,10 @@ void Board::endMove() {
 
 // What is in a selected frame goes with it.
 void Board::moveSelection(double dx, double dy) {
-    if (dx == 0 && dy == 0)
+    if ((dx == 0 && dy == 0) || selectionLocked())
         return;
-    const QSet<int> moving = m_moving ? m_selected + m_carried : withContents(m_selected);
+    // Something locked in a frame stays put while the frame moves.
+    const QSet<int> moving = m_moving ? m_selected + m_carried : withContents(m_selected) - lockedIds();
     QSet<int> moved;
     for (BoardItem &item : m_items) {
         if (!moving.contains(item.id) || item.isConnector())
@@ -858,7 +906,7 @@ void Board::moveSelection(double dx, double dy) {
 void Board::setText(int id, const QString &text) {
     const int r = row(id);
     // Shapes are written on, and connections labelled; a line is neither.
-    if (r < 0 || m_items[r].isLine() || m_items[r].text == text)
+    if (r < 0 || m_items[r].isLine() || m_items[r].locked || m_items[r].text == text)
         return;
     m_items[r].text = text;
     emit dataChanged(index(r), index(r), {LabelRole});
@@ -878,7 +926,7 @@ void Board::setFontSize(int id, int size) {
 void Board::setRotation(int id, double degrees) {
     const int r = row(id);
     degrees = normalized(degrees);
-    if (r < 0 || !m_items[r].isShape() || m_items[r].isFrame() || m_items[r].rotation == degrees)
+    if (r < 0 || !m_items[r].isShape() || m_items[r].isFrame() || m_items[r].locked || m_items[r].rotation == degrees)
         return;
     m_items[r].rotation = degrees;
     geometryChanged({id});
@@ -891,7 +939,7 @@ void Board::rotateSelection(double degrees) {
     for (const BoardItem &item : m_items)
         if (m_selected.contains(item.id) && item.isShape() && !item.isFrame())
             turnedIds.insert(item.id);
-    if (turnedIds.isEmpty() || degrees == 0)
+    if (turnedIds.isEmpty() || degrees == 0 || selectionLocked())
         return;
     checkpoint();
     for (BoardItem &item : m_items)
@@ -906,6 +954,8 @@ void Board::rotateSelection(double degrees) {
 // turned shape is lined up by the upright box it fits in, which is the edge
 // the eye sees. Connectors follow their shapes, so they aren't moved.
 void Board::alignSelection(const QString &edge) {
+    if (selectionLocked())
+        return;
     // What is lined up: each selected thing by itself, and a group as the
     // one box around everything in it.
     QHash<int, int> unitOf;
@@ -1016,6 +1066,8 @@ void Board::reorderSelection(bool toFront) {
     QVector<BoardItem> picked, rest;
     for (const BoardItem &item : m_items)
         (m_selected.contains(item.id) && !item.isConnector() ? picked : rest).append(item);
+    if (selectionLocked())
+        return;
     QVector<BoardItem> next = toFront ? rest + picked : picked + rest;
     // Frames stay behind, however they are sent.
     sortFrames(next);
@@ -1048,6 +1100,8 @@ int Board::groupCount() const {
 void Board::beginScale() {
     m_scaleFrom = movableBounds();
     m_scaleItems.clear();
+    if (selectionLocked())
+        return;
     for (const BoardItem &item : m_items)
         if (m_selected.contains(item.id) && !item.isConnector())
             m_scaleItems.append(item);
@@ -1124,13 +1178,14 @@ void Board::setSelectionColor(const QString &color) {
     }
     bool any = false;
     for (const BoardItem &item : m_items)
-        any = any || (m_selected.contains(item.id) && !item.isConnector() && item.color != colorFor(item.kind, key));
+        any = any || (m_selected.contains(item.id) && !item.isConnector() && !item.locked
+                      && item.color != colorFor(item.kind, key));
     if (!any)
         return;
     checkpoint();
     for (int i = 0; i < m_items.size(); ++i) {
         BoardItem &item = m_items[i];
-        if (!m_selected.contains(item.id) || item.isConnector() || item.color == colorFor(item.kind, key))
+        if (!m_selected.contains(item.id) || item.isConnector() || item.locked || item.color == colorFor(item.kind, key))
             continue;
         item.color = colorFor(item.kind, key);
         emit dataChanged(index(i), index(i), {FillRole});
@@ -1146,13 +1201,13 @@ void Board::setSelectionStroke(const QString &stroke) {
     }
     bool any = false;
     for (const BoardItem &item : m_items)
-        any = any || (m_selected.contains(item.id) && item.takesStroke() && item.stroke != style);
+        any = any || (m_selected.contains(item.id) && item.takesStroke() && !item.locked && item.stroke != style);
     if (!any)
         return;
     checkpoint();
     for (int i = 0; i < m_items.size(); ++i) {
         BoardItem &item = m_items[i];
-        if (!m_selected.contains(item.id) || !item.takesStroke() || item.stroke == style)
+        if (!m_selected.contains(item.id) || !item.takesStroke() || item.locked || item.stroke == style)
             continue;
         item.stroke = style;
         emit dataChanged(index(i), index(i), {StrokeRole});
@@ -1232,11 +1287,11 @@ void Board::removeIds(QSet<int> ids) {
 }
 
 void Board::removeSelection() {
-    if (m_selected.isEmpty())
+    if (m_selected.isEmpty() || selectionLocked())
         return;
     checkpoint();
-    // What is in a frame goes with it.
-    removeIds(withContents(m_selected));
+    // What is in a frame goes with it, unless it is locked.
+    removeIds(withContents(m_selected) - lockedIds());
 }
 
 void Board::removeItem(int id) {
@@ -1245,7 +1300,12 @@ void Board::removeItem(int id) {
 
 // Whatever is picked, everything grouped with it is picked too.
 void Board::setSelection(const QSet<int> &picked) {
-    const QSet<int> selection = withGroups(picked);
+    QSet<int> selection = withGroups(picked);
+    // Something locked is selected by itself, to be unlocked; among other
+    // things it is left out, so it is not carried along with them.
+    const QSet<int> locked = selection & lockedIds();
+    if (locked != selection)
+        selection -= locked;
     if (selection == m_selected)
         return;
     const QSet<int> before = m_selected;
@@ -1281,7 +1341,8 @@ void Board::clearSelection() {
 void Board::selectAll() {
     QSet<int> all;
     for (const BoardItem &item : m_items)
-        all.insert(item.id);
+        if (!item.locked)
+            all.insert(item.id);
     setSelection(all);
 }
 
@@ -1289,6 +1350,8 @@ void Board::selectInRect(double x, double y, double w, double h, bool additive) 
     const QRectF area = QRectF(x, y, w, h).normalized();
     QSet<int> selection = additive ? m_selected : QSet<int>{};
     for (const BoardItem &item : m_items) {
+        if (item.locked)
+            continue;
         const QRectF b = bounds(item);
         // A frame is picked only when the band takes it all in, so a band
         // drawn inside one picks out what is in it.
@@ -1567,7 +1630,7 @@ QVariantList Board::otherRotations() const {
 // of its shaft and the back of its head.
 QString Board::outlineSide(int id, double x, double y, double reach) const {
     const BoardItem *item = find(id);
-    if (!item || !item->isShape() || item->kind == QLatin1String("text"))
+    if (!item || !item->isShape() || item->kind == QLatin1String("text") || item->locked)
         return {};
     // A small shape keeps a middle to be moved by.
     reach = std::min({reach, item->w / 4, item->h / 4});
@@ -1632,7 +1695,7 @@ QVariantMap Board::item(int id) const {
     return {{"id", item->id}, {"kind", item->kind}, {"x", item->x}, {"y", item->y}, {"w", item->w},
             {"h", item->h}, {"text", item->text}, {"color", item->color}, {"stroke", item->stroke}, {"group", item->group}, {"arrow", item->arrow},
             {"fontSize", item->fontSize},
-            {"rotation", item->rotation}, {"icon", item->icon}, {"image", item->image}};
+            {"rotation", item->rotation}, {"icon", item->icon}, {"image", item->image}, {"locked", item->locked}};
 }
 
 QPointF Board::edgePoint(int id, double towardX, double towardY) const {
@@ -1760,6 +1823,8 @@ bool Board::insertJson(const QJsonArray &array, const QPointF &center, bool atCe
     QHash<int, int> renamed, regrouped;
     QSet<int> selection;
     for (BoardItem item : incoming) {
+        // A copy can be changed, whatever its original is.
+        item.locked = false;
         // A copy of a group is a group of its own.
         if (item.group != 0) {
             if (!regrouped.contains(item.group))
