@@ -241,6 +241,11 @@ public:
 
     Q_INVOKABLE void copy();
     Q_INVOKABLE bool paste(double x, double y);
+    // Puts one of the ready-made layouts on the board ("kanban",
+    // "flowchart", "mindmap", "matrix", or "swot"), centred on the point
+    // and selected, so it can be dragged into place as one.
+    Q_INVOKABLE bool insertTemplate(const QString &name, double x, double y);
+    static QStringList templateNames();
     Q_INVOKABLE bool duplicate(double x, double y, bool atPoint);
 
     Q_INVOKABLE void setView(double x, double y, double zoom);

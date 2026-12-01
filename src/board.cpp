@@ -1854,6 +1854,85 @@ bool Board::insertJson(const QJsonArray &array, const QPointF &center, bool atCe
     return true;
 }
 
+QStringList Board::templateNames() {
+    return {"kanban", "flowchart", "mindmap", "matrix", "swot"};
+}
+
+// Each template is written out as the items a copy of it would hold, and put
+// on the board the way a paste is. Its words go through tr(), so it arrives
+// in the language Slate speaks.
+bool Board::insertTemplate(const QString &name, double x, double y) {
+    QJsonArray items;
+    int next = 1;
+    auto shape = [&](const QString &kind, double left, double top, double w, double h, const QString &text,
+                     const QString &color = {}) {
+        QJsonObject o{{"id", next}, {"kind", kind}, {"x", left}, {"y", top}, {"w", w}, {"h", h}};
+        if (!text.isEmpty())
+            o["text"] = text;
+        if (!color.isEmpty())
+            o["color"] = color;
+        items.append(o);
+        return next++;
+    };
+    auto connect = [&](int from, int to, const QString &label = {}, const QString &route = QStringLiteral("elbow"),
+                       const QString &arrow = {}) {
+        QJsonObject o{{"id", next++}, {"kind", "connector"}, {"from", from}, {"to", to}};
+        if (!label.isEmpty())
+            o["text"] = label;
+        if (!route.isEmpty())
+            o["route"] = route;
+        if (!arrow.isEmpty())
+            o["arrow"] = arrow;
+        items.append(o);
+    };
+
+    if (name == QLatin1String("kanban")) {
+        // Three columns, each with a card to show what goes in it.
+        const QStringList columns{tr("To do"), tr("Doing"), tr("Done")};
+        const QStringList cards{tr("Something to start"), tr("Something under way"), tr("Something finished")};
+        const QStringList colors{"yellow", "blue", "green"};
+        for (int i = 0; i < 3; ++i) {
+            shape("frame", i * 360, 0, 320, 560, columns[i]);
+            shape("postit", i * 360 + 85, 30, 150, 150, cards[i], colors[i]);
+        }
+    } else if (name == QLatin1String("flowchart")) {
+        // A start, a step, and a question whose two answers meet again at
+        // the end, so no line has to cross another.
+        const int start = shape("ellipse", 0, 0, 180, 80, tr("Start"), "green");
+        const int step = shape("rect", 0, 160, 180, 100, tr("Do the work"));
+        const int question = shape("rhombus", -10, 340, 200, 130, tr("Is it done?"));
+        const int fix = shape("rect", 340, 355, 180, 100, tr("Fix what is missing"));
+        const int end = shape("ellipse", 170, 600, 180, 80, tr("End"), "red");
+        connect(start, step);
+        connect(step, question);
+        connect(question, fix, tr("No"));
+        connect(question, end, tr("Yes"));
+        connect(fix, end);
+    } else if (name == QLatin1String("mindmap")) {
+        // An idea in the middle, with a thought out to each side.
+        const int idea = shape("ellipse", 0, 0, 220, 120, tr("Main idea"), "blue");
+        const QList<QPointF> around{{-380, -170}, {420, -170}, {-380, 190}, {420, 190}};
+        for (int i = 0; i < around.size(); ++i)
+            connect(idea, shape("rect", around[i].x(), around[i].y(), 180, 90, tr("Thought %1").arg(i + 1)), {},
+                    {}, QStringLiteral("none"));
+    } else if (name == QLatin1String("matrix")) {
+        // Urgent on the left, important on top: what to do first is where
+        // both meet.
+        shape("frame", 0, 0, 420, 320, tr("Do first: urgent and important"), "red");
+        shape("frame", 460, 0, 420, 320, tr("Schedule: important, not urgent"), "blue");
+        shape("frame", 0, 380, 420, 320, tr("Delegate: urgent, not important"), "yellow");
+        shape("frame", 460, 380, 420, 320, tr("Drop: neither urgent nor important"));
+    } else if (name == QLatin1String("swot")) {
+        shape("frame", 0, 0, 420, 320, tr("Strengths"), "green");
+        shape("frame", 460, 0, 420, 320, tr("Weaknesses"), "red");
+        shape("frame", 0, 380, 420, 320, tr("Opportunities"), "blue");
+        shape("frame", 460, 380, 420, 320, tr("Threats"), "orange");
+    } else {
+        return false;
+    }
+    return insertJson(items, {x, y}, true);
+}
+
 void Board::copy() {
     const QJsonArray array = selectionJson();
     if (array.isEmpty())

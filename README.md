@@ -24,7 +24,8 @@ Press a key, drag, done. Drawing a shape drops you back into selecting, so the n
 - **Group**: `Ctrl+G`, or the arrange menu, makes one group of the selected shapes: a click on any of them selects them all, so they move, resize, line up, and go to the front or back as one, and a copy is a group of its own. `Ctrl+Shift+G` takes the group apart. Grouping groups makes one group of them all.
 - **Write**: double-click a shape to label it, or empty canvas for free text. Enter finishes, Shift+Enter starts a new line.
 - **Connect**: hover a shape and drag from one of the dots on its sides to another shape. Let go over empty canvas and a connected copy of the shape appears there, ready to be labelled. `C` does the same from anywhere on a shape. The connect button's menu says where the arrow is: at the end you drew to, at the start, or nowhere. Below a line, the same menu picks how a connection runs: straight, or as an elbow that leaves and enters its shapes level or upright and turns at right angles in between; `E` switches between the two. Each choice changes the selected connections, or else the ones you draw next; `A` steps through the three arrows. Double-click a connection, or select it and press `Enter`, to write a label on it: it sits halfway along, upright, and moves with the connection.
-- **Export**: `PDF` and `SVG`, beside the board's name, save the board to your Downloads folder, drawn as it looks in the window.
+- **Export**: the Export menu beside the board's name, or `Ctrl+E`, saves the board to your Downloads folder as PDF or SVG, drawn as it looks in the window.
+- **Templates**: the Templates menu next to it, or `Ctrl+T`, puts a ready-made layout in the middle of the view: a Kanban board, a flowchart, a mind map, a priority matrix, or a SWOT analysis. It arrives selected, so you drag it into place as one, and from then on it is shapes, frames, and connections like any other.
 - **Move around**: the mouse wheel zooms on the pointer; two fingers on a touchpad pan, and pinch zooms. Hold Space, or the middle or right button, and drag to pan.
 
 | Key | Action |
@@ -60,6 +61,8 @@ Press a key, drag, done. Drawing a shape drops you back into selecting, so the n
 | `Space` | Hold and drag to pan |
 | `Space` | Tap with an image selected to see it large; again, or `Esc`, to put it away |
 | `B` | Open the boards menu at the top left |
+| `Ctrl+E` | Save the board as PDF or SVG |
+| `Ctrl+T` | Add a template |
 | `Ctrl+N` | New board |
 | `Ctrl+Tab` | Next board |
 | `F2` | Rename this board |

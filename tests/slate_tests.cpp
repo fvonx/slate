@@ -1247,6 +1247,72 @@ private slots:
         QVERIFY(board.find(picture)->locked);
     }
 
+    void templatesArriveReadyToPlace() {
+        Board board;
+        const int mine = board.add("rect", 0, 0, 10, 10);
+        for (const QString &name : Board::templateNames()) {
+            const int before = board.count();
+            QVERIFY2(board.insertTemplate(name, 1000, 2000), qPrintable(name));
+            // All of it is selected, centred where it was asked for, and
+            // nothing that was there before is part of it.
+            QVERIFY(board.count() > before);
+            QVERIFY(!board.isSelected(mine));
+            // Its connections aren't selected; they follow their shapes.
+            int connectors = 0;
+            for (const BoardItem &item : board.items())
+                connectors += item.isConnector();
+            QCOMPARE(board.selectionCount(), board.count() - before - connectors);
+            const QRectF placed = board.movableBounds();
+            QVERIFY2(std::abs(placed.center().x() - 1000) < 1 && std::abs(placed.center().y() - 2000) < 1,
+                     qPrintable(name));
+            // One undo takes it away again.
+            board.undo();
+            QCOMPARE(board.count(), before);
+        }
+        QVERIFY(!board.insertTemplate("retrospective", 0, 0));
+
+        // What each holds: Kanban three columns with a card in each, the
+        // flowchart five steps joined at right angles with a labelled yes
+        // and no, the mind map an idea with four thoughts, and the matrix
+        // and SWOT four named frames.
+        auto kinds = [&](const QString &name) {
+            Board fresh;
+            fresh.insertTemplate(name, 0, 0);
+            QMap<QString, int> count;
+            for (const BoardItem &item : fresh.items())
+                count[item.kind] += 1;
+            return std::make_pair(count, fresh.items());
+        };
+        auto [kanban, kanbanItems] = kinds("kanban");
+        QCOMPARE(kanban.value("frame"), 3);
+        QCOMPARE(kanban.value("postit"), 3);
+        QStringList columns;
+        for (const BoardItem &item : kanbanItems)
+            if (item.isFrame())
+                columns << item.text;
+        QCOMPARE(columns, (QStringList{"To do", "Doing", "Done"}));
+        auto [flow, flowItems] = kinds("flowchart");
+        QCOMPARE(flow.value("connector"), 5);
+        QCOMPARE(flow.value("rhombus"), 1);
+        QStringList answers;
+        for (const BoardItem &item : flowItems)
+            if (item.isConnector()) {
+                QCOMPARE(item.route, QString("elbow"));
+                if (!item.text.isEmpty())
+                    answers << item.text;
+            }
+        answers.sort();
+        QCOMPARE(answers, (QStringList{"No", "Yes"}));
+        auto [mind, mindItems] = kinds("mindmap");
+        QCOMPARE(mind.value("connector"), 4);
+        QCOMPARE(mind.value("ellipse"), 1);
+        for (const BoardItem &item : mindItems)
+            if (item.isConnector())
+                QCOMPARE(item.arrow, QString("none"));
+        QCOMPARE(kinds("matrix").first.value("frame"), 4);
+        QCOMPARE(kinds("swot").first.value("frame"), 4);
+    }
+
     void connectionsCarryALabel() {
         Board board;
         const int a = board.add("rect", 0, 0, 100, 100);
@@ -2848,19 +2914,77 @@ private slots:
         QCOMPARE(backend.currentName(), QString("Board 1"));
         QCOMPARE(board->count(), 4);
 
-        // PDF and SVG, beside the board's name, save it to Downloads and say
-        // where it went.
+        // The Export menu, beside the board's name, saves it to Downloads as
+        // PDF or SVG and says where it went; Templates is next to it.
         auto *noticeLabel = window->findChild<QQuickItem *>("noticeLabel");
+        auto *exportButton = visualChild(window->contentItem(), "exportButton");
+        auto *templatesButton = visualChild(window->contentItem(), "templatesButton");
+        QVERIFY(exportButton && templatesButton);
+        QVERIFY(exportButton->mapToScene({0, 0}).x() > boardButton->mapToScene({0, 0}).x() + boardButton->width());
+        QCOMPARE(exportButton->mapToScene({0, 0}).y(), boardButton->mapToScene({0, 0}).y());
+        QVERIFY(templatesButton->mapToScene({0, 0}).x() > exportButton->mapToScene({0, 0}).x() + exportButton->width());
+        QCOMPARE(templatesButton->mapToScene({0, 0}).y(), boardButton->mapToScene({0, 0}).y());
+        QVERIFY(!visualChild(window->contentItem(), "export-pdf"));
+        auto *exportMenu = window->findChild<QObject *>("exportMenu");
+        QVERIFY(exportMenu);
         for (const QString &format : {QString("pdf"), QString("svg")}) {
-            auto *button = visualChild(window->contentItem(), "export-" + format);
-            QVERIFY(button);
-            QVERIFY(button->mapToScene({0, 0}).x() > boardButton->mapToScene({0, 0}).x() + boardButton->width());
-            QCOMPARE(button->mapToScene({0, 0}).y(), boardButton->mapToScene({0, 0}).y());
-            QTest::mouseClick(window, Qt::LeftButton, {}, button->mapToScene({10, 17}).toPoint());
+            QTest::mouseClick(window, Qt::LeftButton, {}, exportButton->mapToScene({20, 17}).toPoint());
+            QTRY_VERIFY(exportMenu->property("opened").toBool());
+            auto *row = visualChild(exportMenu->property("contentItem").value<QQuickItem *>(), "export-" + format);
+            QVERIFY(row);
+            QTest::mouseClick(window, Qt::LeftButton, {}, row->mapToScene({30, 16}).toPoint());
+            QTRY_VERIFY(!exportMenu->property("visible").toBool());
             const QString saved = dir.path() + "/downloads/Board 1." + format;
             QVERIFY(QFile::exists(saved));
             QTRY_VERIFY(noticeLabel->isVisible());
             QCOMPARE(noticeLabel->property("text").toString(), "Saved to " + saved);
+        }
+        // Ctrl+E opens it too, and Escape closes it.
+        QTest::keyClick(window, Qt::Key_E, Qt::ControlModifier);
+        QTRY_VERIFY(exportMenu->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!exportMenu->property("visible").toBool());
+
+        // A template from the menu lands in the middle of the view, all of
+        // it selected, so a drag moves it as one.
+        auto *templatesMenu = window->findChild<QObject *>("templatesMenu");
+        QVERIFY(templatesMenu);
+        for (const QString &name : {QString("kanban"), QString("flowchart"), QString("mindmap"),
+                                    QString("matrix"), QString("swot")}) {
+            QTest::mouseClick(window, Qt::LeftButton, {}, templatesButton->mapToScene({20, 17}).toPoint());
+            QTRY_VERIFY(templatesMenu->property("opened").toBool());
+            QVERIFY(visualChild(templatesMenu->property("contentItem").value<QQuickItem *>(), "template-" + name));
+            QTest::keyClick(window, Qt::Key_Escape);
+            QTRY_VERIFY(!templatesMenu->property("visible").toBool());
+        }
+        const int beforeTemplate = board->count();
+        QTest::keyClick(window, Qt::Key_T, Qt::ControlModifier);
+        QTRY_VERIFY(templatesMenu->property("opened").toBool());
+        auto *swotRow = visualChild(templatesMenu->property("contentItem").value<QQuickItem *>(), "template-swot");
+        QTest::mouseClick(window, Qt::LeftButton, {}, swotRow->mapToScene({30, 16}).toPoint());
+        QTRY_VERIFY(!templatesMenu->property("visible").toBool());
+        QCOMPARE(board->count(), beforeTemplate + 4);
+        QCOMPARE(board->selectionCount(), 4);
+        {
+            const QRectF placed = board->selectionBounds();
+            const double z = view->property("zoom").toDouble();
+            const QPointF shown((view->width() / 2 - view->property("camX").toDouble()) / z,
+                                (view->height() / 2 - view->property("camY").toDouble()) / z);
+            QVERIFY(std::abs(placed.center().x() - shown.x()) < 1);
+            QVERIFY(std::abs(placed.center().y() - shown.y()) < 1);
+            // All of it is in view.
+            QVERIFY(placed.width() * z <= view->width() && placed.height() * z <= view->height());
+            const QPoint grab = view->mapToScene({placed.left() * z + view->property("camX").toDouble() + 30,
+                                                  placed.top() * z + view->property("camY").toDouble() + 30}).toPoint();
+            QTest::mousePress(window, Qt::LeftButton, {}, grab);
+            for (int step = 1; step <= 5; ++step)
+                QTest::mouseMove(window, grab + QPoint(step * 10, 0));
+            QTest::mouseRelease(window, Qt::LeftButton, {}, grab + QPoint(50, 0));
+            QCOMPARE(board->selectionCount(), 4);
+            QVERIFY(std::abs(board->selectionBounds().left() - (placed.left() + 50 / z)) < 1);
+            board->undo();
+            board->undo();
+            QCOMPARE(board->count(), beforeTemplate);
         }
 
         // The pencil on a row renames that board, without opening it and

@@ -137,6 +137,133 @@ ApplicationWindow {
         }
     }
 
+    // A ready-made layout lands in the middle of what is shown, selected so
+    // it is dragged into place as one. One larger than the window is made
+    // to fit by zooming out, so all of it is seen.
+    function insertTemplate(name) {
+        const middle = view.toWorld(Qt.point(view.width / 2, view.height / 2))
+        view.tool = "select"
+        if (board.insertTemplate(name, middle.x, middle.y))
+            view.reveal(board.selectionBounds)
+    }
+
+    // A button that opens a menu of what it can do, as the board's name does.
+    component DropButton: Rectangle {
+        id: drop
+        property string text
+        property string rowPrefix
+        // What the menu lists: a name, a label, and whether it can be picked
+        // now, with an icon if it has one.
+        property var entries: []
+        readonly property alias menu: dropMenu
+        signal picked(string name)
+        width: dropLabel.implicitWidth + 46
+        height: 34
+        radius: theme.radius
+        color: dropMenu.visible || dropHover.hovered ? Qt.tint(win.panel, Qt.alpha(theme.foreground, 0.06)) : win.panel
+        border.color: theme.colors.selection
+
+        Label {
+            id: dropLabel
+            anchors.left: parent.left
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.leftMargin: 12
+            text: drop.text
+        }
+        Shape {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.rightMargin: 12
+            width: 8
+            height: 6
+            preferredRendererType: Shape.CurveRenderer
+            ShapePath {
+                strokeColor: theme.foreground
+                strokeWidth: 1.4
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                joinStyle: ShapePath.RoundJoin
+                PathSvg { path: "M1 1.5 L4 4.5 L7 1.5" }
+            }
+        }
+        HoverHandler { id: dropHover }
+        TapHandler { onTapped: dropMenu.visible ? dropMenu.close() : dropMenu.open() }
+
+        Popup {
+            id: dropMenu
+            objectName: drop.objectName.replace("Button", "Menu")
+            x: win.rightToLeft ? parent.width - width : 0
+            y: parent.height + 6
+            padding: 8
+            focus: true
+            closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
+            background: Rectangle {
+                color: win.panel
+                border.color: theme.colors.selection
+                radius: theme.radius
+            }
+
+            ColumnLayout {
+                spacing: 2
+                // A popup is not an Item and doesn't inherit the window's
+                // mirroring, so its content opts in.
+                LayoutMirroring.enabled: win.rightToLeft
+                LayoutMirroring.childrenInherit: true
+
+                Repeater {
+                    model: drop.entries
+                    delegate: Rectangle {
+                        id: dropRow
+                        required property var modelData
+                        readonly property bool usable: modelData.usable !== false
+                        objectName: drop.rowPrefix + modelData.name
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: dropRowLine.implicitWidth + 20
+                        Layout.preferredHeight: 32
+                        radius: Math.min(4, theme.radius)
+                        opacity: usable ? 1 : 0.4
+                        color: usable && dropRowHover.hovered ? theme.colors.selection : "transparent"
+
+                        RowLayout {
+                            id: dropRowLine
+                            anchors.fill: parent
+                            anchors.leftMargin: 10
+                            anchors.rightMargin: 10
+                            spacing: 10
+
+                            Shape {
+                                visible: dropRow.modelData.icon !== undefined
+                                Layout.preferredWidth: 20
+                                Layout.preferredHeight: 20
+                                preferredRendererType: Shape.CurveRenderer
+                                ShapePath {
+                                    strokeColor: theme.foreground
+                                    strokeWidth: 1.5
+                                    fillColor: "transparent"
+                                    capStyle: ShapePath.RoundCap
+                                    joinStyle: ShapePath.RoundJoin
+                                    PathSvg { path: dropRow.modelData.icon || "" }
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: dropRow.modelData.label
+                            }
+                        }
+                        HoverHandler { id: dropRowHover }
+                        TapHandler {
+                            enabled: dropRow.usable
+                            onTapped: {
+                                dropMenu.close()
+                                drop.picked(dropRow.modelData.name)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Saves the board in Downloads, drawn as it is here, and says where.
     property string notice: ""
     property bool noticeFailed: false
@@ -232,7 +359,7 @@ ApplicationWindow {
     Shortcut { sequence: "E"; enabled: win.keys; onActivated: win.nextRoute() }
     Shortcut {
         sequence: "Escape"
-        enabled: win.keys && !colorMenu.visible && !strokeMenu.visible && !connectMenu.visible && !arrangeMenu.visible && !shapeMenu.visible && !boardMenu.visible && !iconMenu.visible
+        enabled: win.keys && !colorMenu.visible && !strokeMenu.visible && !connectMenu.visible && !arrangeMenu.visible && !shapeMenu.visible && !boardMenu.visible && !iconMenu.visible && !exportButton.menu.visible && !templatesButton.menu.visible
         onActivated: {
             if (view.tool !== "select")
                 view.tool = "select"
@@ -244,6 +371,8 @@ ApplicationWindow {
     Shortcut { sequences: ["Return", "Enter"]; enabled: win.keys; onActivated: if (board.selectedId) view.beginEdit(board.selectedId) }
     Shortcut { sequences: ["Delete", "Backspace"]; enabled: win.keys; onActivated: if (!win.stays()) board.removeSelection() }
     Shortcut { sequence: "Ctrl+L"; enabled: win.keys; onActivated: win.toggleLock() }
+    Shortcut { sequence: "Ctrl+E"; enabled: win.keys; onActivated: exportButton.menu.visible ? exportButton.menu.close() : exportButton.menu.open() }
+    Shortcut { sequence: "Ctrl+T"; enabled: win.keys; onActivated: templatesButton.menu.visible ? templatesButton.menu.close() : templatesButton.menu.open() }
     Shortcut { sequences: [StandardKey.SelectAll]; enabled: win.keys; onActivated: board.selectAll() }
     Shortcut { sequences: [StandardKey.Copy]; enabled: win.keys; onActivated: board.copy() }
     Shortcut {
@@ -1480,7 +1609,8 @@ ApplicationWindow {
             }
         }
 
-        // The board as a file, in Downloads.
+        // The board as a file, in Downloads, and the ready-made layouts,
+        // each a menu beside the board's name.
         Row {
             id: exports
             anchors.left: boardButton.right
@@ -1488,35 +1618,36 @@ ApplicationWindow {
             anchors.leftMargin: 8
             spacing: 8
 
-            Repeater {
-                model: ["PDF", "SVG"]
-                delegate: Rectangle {
-                    id: exportButton
-                    required property string modelData
-                    readonly property bool usable: board.count > 0
-                    objectName: "export-" + modelData.toLowerCase()
-                    width: exportLabel.implicitWidth + 24
-                    height: 34
-                    radius: theme.radius
-                    color: usable && exportHover.hovered
-                           ? Qt.tint(win.panel, Qt.alpha(theme.foreground, 0.06)) : win.panel
-                    border.color: theme.colors.selection
+            DropButton {
+                id: exportButton
+                objectName: "exportButton"
+                text: qsTr("Export")
+                rowPrefix: "export-"
+                entries: [
+                    { name: "pdf", label: qsTr("Save this board to Downloads as %1").arg("PDF"), usable: board.count > 0 },
+                    { name: "svg", label: qsTr("Save this board to Downloads as %1").arg("SVG"), usable: board.count > 0 }
+                ]
+                onPicked: (name) => win.download(name)
+            }
 
-                    Label {
-                        id: exportLabel
-                        anchors.centerIn: parent
-                        text: exportButton.modelData
-                        opacity: exportButton.usable ? 1 : 0.4
-                    }
-                    HoverHandler { id: exportHover }
-                    TapHandler {
-                        enabled: exportButton.usable
-                        onTapped: win.download(exportButton.modelData.toLowerCase())
-                    }
-                    ToolTip.visible: exportHover.hovered
-                    ToolTip.delay: 500
-                    ToolTip.text: qsTr("Save this board to Downloads as %1").arg(modelData)
-                }
+            DropButton {
+                id: templatesButton
+                objectName: "templatesButton"
+                text: qsTr("Templates")
+                rowPrefix: "template-"
+                entries: [
+                    { name: "kanban", label: qsTr("Kanban"),
+                      icon: "M3 3.5 H7 V16.5 H3 Z M8 3.5 H12 V12.5 H8 Z M13 3.5 H17 V9 H13 Z" },
+                    { name: "flowchart", label: qsTr("Flowchart"),
+                      icon: "M7 2.5 H13 V5.5 H7 Z M10 5.5 V7.5 M10 7.5 L13 10 L10 12.5 L7 10 Z M10 12.5 V14.5 M7 14.5 H13 V17.5 H7 Z" },
+                    { name: "mindmap", label: qsTr("Mind map"),
+                      icon: "M7.5 10 A2.5 2.5 0 1 0 12.5 10 A2.5 2.5 0 1 0 7.5 10 Z M8 8.5 L4.5 5 M12 8.5 L15.5 5 M8 11.5 L4.5 15 M12 11.5 L15.5 15" },
+                    { name: "matrix", label: qsTr("Priority matrix"),
+                      icon: "M3 3 H17 V17 H3 Z M10 3 V17 M3 10 H17" },
+                    { name: "swot", label: qsTr("SWOT"),
+                      icon: "M3 3 H9 V9 H3 Z M11 3 H17 V9 H11 Z M3 11 H9 V17 H3 Z M11 11 H17 V17 H11 Z" }
+                ]
+                onPicked: (name) => win.insertTemplate(name)
             }
         }
 
@@ -1583,6 +1714,8 @@ ApplicationWindow {
             { keys: "Space", action: qsTr("Hold and drag to pan") },
             { keys: "Space", action: qsTr("Look at the selected image up close") },
             { keys: "B", action: qsTr("Show or hide the boards") },
+            { keys: "Ctrl+E", action: qsTr("Save the board as PDF or SVG") },
+            { keys: "Ctrl+T", action: qsTr("Add a template: Kanban, flowchart, mind map, priority matrix, or SWOT") },
             { keys: "Ctrl+N", action: qsTr("New board") },
             { keys: "Ctrl+Tab", action: qsTr("Next board") },
             { keys: "F2", action: qsTr("Rename this board") },

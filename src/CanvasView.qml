@@ -263,6 +263,21 @@ Item {
 
     function resetZoom() { zoomAt(Qt.point(width / 2, height / 2), 1 / zoom, true) }
 
+    // Zooms out just enough for a part of the board to be seen whole, about
+    // its middle, when it doesn't fit as it is.
+    function reveal(b) {
+        const room = Math.min((width - 160) / Math.max(b.width, 1), (height - 220) / Math.max(b.height, 1))
+        if (room >= zoom)
+            return
+        zoomAnim.stop()
+        stopGlide()
+        const z = clampZoom(room)
+        const cx = b.x + b.width / 2, cy = b.y + b.height / 2
+        zoom = z
+        camX = width / 2 - cx * z
+        camY = height / 2 - cy * z
+    }
+
     function fit() {
         zoomAnim.stop()
         stopGlide()
